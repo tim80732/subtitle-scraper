@@ -1,0 +1,48 @@
+# Pushing a tag like v1.0.0 builds the Docker image and pushes it to
+# ghcr.io/tim80732/subtitle-scraper (:1.0.0 and :latest), and makes a release page.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release
+  packages: write # push the image
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      # The release notes are this version's section of CHANGELOG.md.
+      - name: Release notes
+        run: |
+          awk -v v="$VERSION" '/^## /{on = index($0, "## " v " ") == 1; next} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section for $VERSION"; exit 1; }
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/tim80732/subtitle-scraper:${{ env.VERSION }}
+            ghcr.io/tim80732/subtitle-scraper:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/tim80732/subtitle-scraper
+            org.opencontainers.image.description=Keeps one Traditional Chinese and one English subtitle next to every film and episode, with the timing checked against the video. Built with AI (Claude).
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ env.VERSION }}
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md

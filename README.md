@@ -1,0 +1,68 @@
+# Subtitle Scraper
+
+Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next to every film and episode in a Plex or Jellyfin library.
+
+> **Built by AI.** The code and docs in this repository were written by Claude (Anthropic's AI model), directed and tested by [@tim80732](https://github.com/tim80732). It's used on a real library, but review it yourself before trusting it with files you can't replace, and keep backups.
+
+- **After an import** it saves the built-in subtitles next to the video. The words decide which Chinese it is, not the label.
+- **When Chinese is missing** it searches r3sub, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an AI compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an AI, or if you prefer that in Settings, you choose yourself.
+- **When a site only lets browsers download**, you get a direct link to the best match for each title, and links to SubHD and Zimuku. Drop all your downloads in one box: the app finds out which title each file is for, by its name or by its timing, and does the rest.
+- **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
+- **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. An episode that doesn't seem to fit can still be used.
+- **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
+- **History** lists every label change and every download that was added, and can undo both.
+
+A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
+
+A subtitle that gets replaced is first copied to `backups` in the config folder.
+
+## Install
+
+The page has no login, so keep it inside your own network.
+
+The media folder must hold `movies` and `tv`. The container runs as nobody:users (99:100), as usual on Unraid, and that user must be able to write to the config folder and next to the videos.
+
+```sh
+mkdir -p /path/to/config && chown 99:100 /path/to/config
+docker run -d --name subtitle-scraper -p 7790:7790 \
+  --read-only --tmpfs /tmp:rw,size=512m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --memory 2g \
+  -e TZ=Asia/Taipei \
+  -v /path/to/config:/config \
+  -v /path/to/media:/media \
+  ghcr.io/tim80732/subtitle-scraper:latest
+```
+
+On Unraid, use the template in [`unraid/`](unraid/subtitle-scraper.xml). With several servers, run one container on each: every one works on its own disks and has its own page and settings.
+
+All settings are optional:
+
+| Setting | Meaning |
+|---|---|
+| `SERVER` | Name shown on the page |
+| `ADDRESS` | Address of this page, used in the link for Radarr and Sonarr |
+| `JELLYFIN` | Address of Jellyfin, so that new subtitles show up without a scan. Its key goes on the Settings page |
+| `JELLYFIN_MEDIA` | How Jellyfin sees the media folder |
+
+Then open `http://your-server:7790`. The Settings page has the link for Radarr and Sonarr; without it, new videos are found once a day.
+
+## The AI
+
+Optional. Any OpenAI-compatible API with a model that can see pictures works, also one on your own computer. It has two jobs:
+
+- **Unclear picture tracks:** it gets eight pictures and copies their text. The characters in that text and the AI's own answer have to agree. If it isn't sure after three looks, the label stays as it is, and History says so.
+- **Downloads whose timing fits:** it gets up to 16 moments with the built-in line and the Chinese line, translates each and says whether they mean the same. At least three in four have to. Without a built-in subtitle, it only checks that nothing speaks against the title.
+
+If it doesn't answer, the app tries again every 15 minutes. Without an AI, the app shows you the pictures and the choices.
+
+Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told reliably, so a single Traditional track is simply labelled "Chinese (Traditional)".
+
+## Limits
+
+- r3sub gets one request every 5 seconds, openly as this app. If it only lets browsers in or asks for a break, the app waits; it never tries to get around such a check. Subtitles belong to their makers, so only download what you may use.
+- Labels can only be corrected in `.mkv` files.
+- Without any subtitle in the video, timing is compared with the sound. That takes one full read of the video, and only happens when a download has something for it.
+- A downloaded PGS gets an empty entry at 0:00, because Plex otherwise shows it too early when it converts the video.
+
+## Licence
+
+[MIT](LICENSE). The image also contains Alpine Linux, Python, NumPy, FFmpeg, libarchive and MKVToolNix, each under its own licence.

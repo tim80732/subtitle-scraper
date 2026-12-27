@@ -1,0 +1,1275 @@
+"""Behind the web page: what the library has, what is missing, what was found for it, and what the user chose."""
+import base64
+import collections
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import traceback
+import unicodedata
+import uuid
+
+from ai import NoAnswer, agrees
+from downloads import ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
+from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
+from store import Store
+from subs import parse, rewrite
+from timing import clock, compare, long_gap
+
+DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "fix_labels": True}
+REVIEWS = 3                 # how often the AI gets other lines of a download when it isn't sure
+MOST, ENOUGH = 4, 2         # downloads tried in one search, and the number of fitting ones after which it stops
+LOOKS = 12                  # results opened in one search to see which files they hold
+SILENCE = 4 * 3600          # seconds without any answer after which a server's comparison is given up
+SETTLE = 120                # seconds before searching for a new video, so that a whole season is searched for once
+AGAIN = (1, 3, 7, 14)       # days after an import at which the search is repeated while Chinese is still missing
+OFFERED = 3 * 86400         # seconds before a title is looked up again while only browsers may download
+GUESSES = 20                # films that a dropped file without a telling name is compared with
+GONE = 120                  # seconds without a word after which a server counts as not connected
+SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Apple TV", "NF": "Netflix", "HULU": "Hulu", "PCOK": "Peacock", "PMTP": "Paramount+",
+            "MAX": "HBO Max", "HMAX": "HBO Max", "HBO": "HBO", "IT": "iTunes", "MA": "Movies Anywhere", "CR": "Crunchyroll", "STAN": "Stan", "CRAV": "Crave",
+            "BCORE": "Bravia Core", "IP": "BBC iPlayer", "FRIDAY": "friDay", "LINETV": "LINE TV"}
+KINDS = {"sup": "PGS", "srt": "SRT", "ass": "ASS", "ssa": "SSA"}
+BY_HAND = "r3sub only lets browsers download right now"
+# how a video's file name shows where it came from, and the matching label on r3sub
+RELEASES = ((r"2160p.*(remux|blu-?ray)|(remux|blu-?ray).*2160p", ("4K藍光原碟", "藍光原碟")), (r"remux|blu-?ray", ("藍光原碟", "4K藍光原碟")),
+            (r"\bNF\b", ("Netflix官方",)), (r"\bDSNP\b", ("Disney官方",)), (r"\bAMZN\b", ("Amazon官方",)), (r"\bATVP?\b", ("AppleTV",)),
+            (r"\[iT WEB|iTunes", ("iTunes官方",)), (r"\b(H?MAX|HBO)\b", ("HBOGO",)), (r"\bCP\b|CatchPlay", ("CatchPlay官方",)))
+DISC, DISC_SOURCES = re.compile(r"remux|blu-?ray|bd-?rip", re.I), ("4K藍光原碟", "藍光原碟")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS titles(id INTEGER PRIMARY KEY, server TEXT, folder TEXT, season INTEGER, name TEXT, year INTEGER, imdb TEXT,
+    state TEXT DEFAULT '', note TEXT DEFAULT '', seen TEXT DEFAULT '{}', again REAL DEFAULT 0, tries INTEGER DEFAULT 0, redo INTEGER DEFAULT 0,
+    offer TEXT DEFAULT '{}', UNIQUE(server, folder, season));
+CREATE TABLE IF NOT EXISTS videos(server TEXT, path TEXT, title INTEGER, stamp TEXT, zh TEXT, en TEXT, problem TEXT, unsaved INTEGER, ask TEXT DEFAULT '', PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, kind TEXT, ref TEXT, after REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, source TEXT, folder TEXT, about TEXT, results TEXT);
+CREATE TABLE IF NOT EXISTS refs(server TEXT, path TEXT, stamp TEXT, source TEXT, body TEXT, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, body TEXT);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, server TEXT, title INTEGER, name TEXT, text TEXT, tone TEXT);
+CREATE TABLE IF NOT EXISTS accepted(server TEXT, path TEXT, problem TEXT, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
+"""
+Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer")
+Video = collections.namedtuple("Video", "path stamp zh problem")
+
+
+class Offline(Exception):
+    """The server with this video isn't connected right now."""
+
+
+class Stopped(Exception):
+    """The user stopped the search."""
+
+
+class ByHand(Exception):
+    """The site has something, but only a browser may download it. until: when the app may try again."""
+
+    def __init__(self, until):
+        super().__init__(BY_HAND)
+        self.until = until
+
+
+# --- names --------------------------------------------------------------------------------------
+def title_of(path):
+    """(folder, season or -1, name, year, IMDb number) of the film or show that a video belongs to."""
+    parts = path.split("/")
+    folder = "/".join(parts[:2]) if len(parts) > 2 else os.path.splitext(path)[0]
+    base = re.sub(r"\s*[\[{(](?:imdb|tmdb|tvdb)[^\])}]*[\])}]", "", folder.rsplit("/", 1)[1])
+    year, imdb = re.search(r"\((\d{4})\)", base), re.search(r"\bimdb(?:id)?-(tt\d+)", path)
+    season = (episode_of(parts[-1]) or (0, 0))[0] if parts[0] == "tv" else -1
+    return folder, season, re.sub(r"\s*\(\d{4}\)\s*$", "", base), int(year[1]) if year else None, imdb[1] if imdb else ""
+
+
+def version(path):
+    """Which release a video is, by its file name: 4K Blu-ray remux, 4K WEB-DL (Netflix)... Empty if the name doesn't say."""
+    name = path.rsplit("/", 1)[-1]
+    size = re.search(r"\b(2160|1080|720|576|480)[pi]\b", name, re.I)
+    web = re.search(r"\bweb[-. ]?(dl|rip)?(?=[-. \]]|$)", name, re.I)
+    if re.search(r"\bremux\b", name, re.I):
+        kind = "Blu-ray remux"
+    elif re.search(r"\bblu-?ray\b|\bb[dr]rip\b", name, re.I):
+        kind = "Blu-ray encode"
+    elif web and (size or web[1]):
+        service = re.search(r"(\w+)[-. ]$", name[:web.start()])
+        service = SERVICES.get(service[1].upper()) if service else None
+        kind = ("WEBRip" if (web[1] or "").lower() == "rip" else "WEB-DL") + (f" ({service})" if service else "")
+    elif re.search(r"\bhdtv\b", name, re.I):
+        kind = "HDTV"
+    elif re.search(r"\bdvd", name, re.I):
+        kind = "DVD"
+    else:
+        kind = ""
+    return " ".join(filter(None, ({"2160": "4K"}.get(size[1], size[1] + "p") if size else "", kind)))
+
+
+def listed(versions):
+    """The versions of a season's episodes in words, the most common one first."""
+    names = [name for name, _ in versions.most_common() if name]
+    return " and ".join(names[:2]) + (" and others" if len(names) > 2 else "")
+
+
+def short(path):
+    """A readable name for one video: Banshee S01E04, or the film."""
+    _, season, name, _, _ = title_of(path)
+    found = episode_of(path.rsplit("/", 1)[-1]) if season >= 0 else None
+    return f"{name} S{found[0]:02}E{found[1]:02}" if found else name
+
+
+def variants(name):
+    """The name as it is, and without what sites often leave out: Marvel's Daredevil, Star Wars - Andor."""
+    found = [name, re.sub(r"^\w+(?: \w+)?['’]s ", "", name), *re.split(r" - |: ", name)[1:]]
+    return list(dict.fromkeys(v for v in found if len(v) > 3 or v == name))
+
+
+def plain(name):
+    name = unicodedata.normalize("NFKD", name.lower().replace("&", "and"))
+    return re.sub(r"[^a-z0-9]", "", "".join(c for c in name if not unicodedata.combining(c)))
+
+
+def same_title(name, year, result):
+    ours, theirs = {plain(v) for v in variants(name)[:2]}, {plain(v) for v in variants(result["name"])[:2]}
+    return bool((ours & theirs) - {""}) and (not year or not result["year"] or abs(year - result["year"]) <= 1)
+
+
+def spelled(text):
+    """The words of a name with a space around each, so that whole words can be found in it."""
+    text = unicodedata.normalize("NFKD", re.sub(r"['\u2019]", "", text.lower()).replace("&", " and "))
+    return " " + " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in text if not unicodedata.combining(c)))) + " "
+
+
+def names(text, title):
+    """How well a file name names a title: the number of letters they share, or 0."""
+    if title.imdb and re.search(rf"{title.imdb}(?!\d)", text):
+        return 1000
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", text) if y not in title.name]
+    if title.season < 0 and title.year and years and all(abs(y - title.year) > 1 for y in years):
+        return 0  # another film with the same name
+    best = 0
+    for name in variants(title.name):
+        size = len(plain(name))
+        if size < 4 and title.year not in years:
+            continue  # Up, Us and It are in many names
+        if spelled(name).strip() and spelled(name) in spelled(text) or size >= 8 and plain(name) in plain(text):
+            best = max(best, size)
+    chinese = [re.sub(r"[^0-9\u4e00-\u9fff]", "", value) for value in (text, *(o["title"] for o in json.loads(title.offer or "{}").get("found", [])))]
+    return max([best, *(2 * len(name) for name in chinese[1:] if len(name) >= 3 and name in chinese[0])])
+
+
+def named_in(text, titles):
+    """The ids of the titles that a file name names. Empty if it could be several."""
+    scores = {title.id: names(text, title) for title in titles}
+    top = max(scores.values(), default=0)
+    found = [title for title in titles if top and scores[title.id] == top]
+    if any(title.season >= 0 for title in found):
+        episode = episode_of(text)
+        named = {episode[0]} if episode else seasons(re.sub(r"[_.]", " ", text))
+        if named:
+            return {title.id for title in found if title.season in named}
+    return {found[0].id} if len(found) == 1 else set()
+
+
+def telling(lines, compared):
+    """The different ones among these moments that have something to compare, without very short lines if enough others are left."""
+    lines = [line for line in lines if (line["chinese"] or line["chinese_png"]) and (not compared or line["text"] or line["png"])]
+    lines = list({line["at"]: line for line in lines}.values())
+    long = [line for line in lines if not line["text"] or len(line["text"].split()) >= 4]
+    return sorted(long if len(long) >= 8 else lines, key=lambda line: line["at"])
+
+
+def amount(number, word):
+    return f"{number} {word}{'' if number == 1 else 's'}"
+
+
+class App:
+    def __init__(self, name, config, jellyfin, site, ai):
+        """name: this server, as shown on the page."""
+        self.name, self.ai = name, ai
+        self.config, self.jellyfin, self.site = config, jellyfin, site
+        self.downloads, self.files = os.path.join(config, "downloads"), os.path.join(config, "files")
+        os.makedirs(self.downloads, exist_ok=True)
+        os.makedirs(self.files, exist_ok=True)
+        self.store, self.changed = Store(os.path.join(config, "app.db"), SCHEMA), threading.Condition()
+        if "ask" not in [column[1] for column in self.store.read("PRAGMA table_info(videos)")]:  # made before the app asked about labels
+            self.store.write("ALTER TABLE videos ADD COLUMN ask TEXT DEFAULT ''")
+        if "offer" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
+            self.store.write("ALTER TABLE titles ADD COLUMN offer TEXT DEFAULT '{}'")
+        self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
+        self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
+        self.failed, self.ticks = set(), 0
+        self.working, self.halt, self.jellyfin_state = "", False, "checking"
+
+    def options(self):
+        given = self.store.setting("options", {})
+        if given.pop("ask_first", True) is False:  # an older name
+            given.setdefault("approve", "timing")
+        return {**DEFAULTS, **given}
+
+    def judge_is(self):
+        """Who decides about downloads: ai, timing or me. Without an AI that is the user."""
+        approve = self.options()["approve"]
+        return approve if approve != "ai" or self.ai.ready else "me"
+
+    def review_waiting(self):
+        """Let the AI look at what is still waiting for the user."""
+        if self.judge_is() == "ai":
+            for title, in self.store.read("SELECT id FROM titles WHERE state = 'choose' AND NOT redo"):
+                self.add_task(title, "review", "online")
+
+    def ai_changed(self):
+        self.store.write("UPDATE tasks SET after = 0 WHERE kind = 'review'")
+        self.choose_options({})
+
+    def choose_options(self, wanted):
+        options = self.options()
+        for name, value in wanted.items():
+            if name == "prefer" and value in ("sup", "srt") or name == "approve" and value in ("ai", "timing", "me") or name in (
+                    "save_new", "search_new", "r3sub", "fix_labels") and isinstance(value, bool):
+                options[name] = value
+            elif name == "keep" and all(isinstance(value.get(language), bool) for language in ("zh", "en")):
+                options[name] = {language: value[language] for language in ("zh", "en")}
+        self.store.set("options", options)
+        self.review_waiting()
+        for title, in self.store.read("SELECT id FROM titles WHERE state IN ('choose', 'none')"):
+            self.settle(title)  # who decides may be someone else now
+        self.nudge()
+
+    def nudge(self):
+        """Something happened: wake everyone who is waiting."""
+        with self.changed:
+            self.ticks += 1
+            self.changed.notify_all()
+
+    def wait(self, ticks, seconds):
+        """Wait for the next nudge after ticks was read. Never read the store in here: a writer nudges while holding it."""
+        with self.changed:
+            self.changed.wait_for(lambda: self.ticks != ticks, max(0, seconds))
+
+    def event(self, server, path, text, tone):
+        self.store.write("INSERT INTO events(at, server, title, name, text, tone) VALUES(?, ?, ?, ?, ?, ?)", time.time(), server,
+                         self.title_id(server, path) if path else None, short(path) if path else server, text, tone)
+
+    # --- the servers ----------------------------------------------------------------------------
+    def settings_for(self, server):
+        options = self.options()
+        return {"keep": options["keep"], "save_new": options["save_new"], "fix_labels": options["fix_labels"], "paused": server in self.store.setting("paused", [])}
+
+    def agent(self, body):
+        """One exchange with a server's engine: take its results, and answer with new work."""
+        server, received = body["server"], 0
+        with self.store.together():
+            received = self.store.setting("received:" + body["engine"], 0)
+            for message in body["messages"]:
+                if message["id"] > received:
+                    received = message["id"]
+                    try:
+                        self.handle(server, message)
+                    except Exception:  # one odd message must not block the ones after it
+                        traceback.print_exc()
+            self.store.set("received:" + body["engine"], received)
+            if body["book"] == self.book and self.store.one("SELECT 1 FROM commands WHERE server = ? AND id <= ?", server, body["last"]):
+                self.store.write("DELETE FROM commands WHERE server = ? AND id <= ?", server, body["last"])
+        before = self.servers.get(server, {})
+        if not self.connected(server):  # it is back, so what was put off can go on
+            self.store.write("UPDATE tasks SET after = 0 WHERE after > 0 AND title IN (SELECT id FROM titles WHERE server = ?)", server)
+        if body["state"]["stopped"] and not before.get("state", {}).get("stopped"):
+            self.pause(server, True)  # it stopped by itself after several problems, so wait for the user
+        settings = self.settings_for(server)
+        self.servers[server] = {"seen": time.monotonic(), "state": body["state"], "sent": settings}
+        self.nudge()
+        until = time.monotonic() + min(20, body["hold"]) * (settings == before.get("sent"))
+        while True:
+            ticks = self.ticks
+            commands = self.store.read("SELECT id, body FROM commands WHERE server = ? ORDER BY id LIMIT 100", server)
+            latest = self.settings_for(server)
+            if commands or latest != settings or time.monotonic() >= until:
+                break
+            self.wait(ticks, until - time.monotonic())
+        settings = latest
+        self.servers[server].update(seen=time.monotonic(), sent=settings)
+        return {"book": self.book, "received": received, "settings": settings,
+                "commands": [{**json.loads(text), "id": ident} for ident, text in commands]}
+
+    def connected(self, server):
+        return time.monotonic() - self.servers.get(server, {}).get("seen", -GONE) < GONE
+
+    def send(self, server, kind, path="", **more):
+        ident = self.store.write("INSERT INTO commands(server, body) VALUES(?, ?)", server, json.dumps({"kind": kind, "path": path, **more}))
+        self.nudge()
+        return ident
+
+    def handle(self, server, message):
+        kind, path, ok, row = message["kind"], message["path"], message["ok"], message.get("video")
+        about = message.get("about") or {}
+        if message.get("re") in self.awaited:
+            self.answers[message["re"]] = message
+        if kind == "add" and ok:  # the user saw what is wrong with it before choosing it
+            self.store.write("INSERT OR REPLACE INTO accepted VALUES(?, ?, ?)", server, path, row["problem"])
+        if message.get("was"):  # only a label changed, so everything that is known about this video stays true
+            self.restamp(server, path, message["was"], row["stamp"])
+        title = self.remember(server, row) if row else None
+        if kind == "scan" and ok:
+            self.library(server, message["videos"])
+        elif kind == "restamp":
+            if message["labels"]:
+                self.event(server, path, "Label changed to " + " and ".join(message["labels"]), "ok")
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+        elif kind == "save" and ok:
+            if about.get("imdb"):
+                self.store.write("UPDATE titles SET imdb = ? WHERE id = ? AND imdb = ''", about["imdb"], title)
+            words = " and ".join({"zh": "Chinese", "en": "English"}[language] for language in message["saved"])
+            if words or not row["zh"]:
+                text = f"{words} saved from the video" if words else "No usable subtitle inside the video"
+                self.event(server, path, text + ("" if row["zh"] else " · No Chinese yet"), "ok" if row["zh"] and not row["problem"] else "warn")
+            if message["saved"]:
+                self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            if about.get("new") and not row["zh"]:
+                self.arrived(title)
+        elif kind == "reference" and ok:
+            body = {name: value for name, value in message["reference"].items() if name != "current"}
+            self.store.write("INSERT OR REPLACE INTO refs VALUES(?, ?, ?, ?, ?)", server, path, message["stamp"], body["source"], json.dumps(body))
+        elif kind == "add":
+            title = title or self.title_id(server, path)
+            if ok:
+                self.event(server, path, "Chinese added · " + about.get("from", ""), "warn" if row["problem"] else "ok")
+                self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            else:
+                self.event(server, path, f"Chinese not added: {message['text']}", "bad")
+            self.adding.pop(message.get("re"), None)
+            if title not in self.adding.values():
+                self.settle(title)
+        elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove"):  # those were answered on the page
+            self.event(server, path, message["text"], "bad")
+
+    def restamp(self, server, path, was, now):
+        self.store.write("UPDATE videos SET stamp = ? WHERE server = ? AND path = ? AND stamp = ?", now, server, path, was)
+        self.store.write("UPDATE refs SET stamp = ? WHERE server = ? AND path = ? AND stamp = ?", now, server, path, was)
+        self.store.write("UPDATE titles SET seen = replace(seen, ?, ?) WHERE id = ?", json.dumps(was), json.dumps(now), self.title_id(server, path))
+
+    def title_id(self, server, path):
+        folder, season, name, year, imdb = title_of(path)
+        row = self.store.one("SELECT id FROM titles WHERE server = ? AND folder = ? AND season = ?", server, folder, season)
+        return row[0] if row else self.store.write(
+            "INSERT INTO titles(server, folder, season, name, year, imdb) VALUES(?, ?, ?, ?, ?, ?)", server, folder, season, name, year, imdb)
+
+    def remember(self, server, row, before=None):
+        """Store what a server said about one video. before: its earlier (stamp, problem), if already looked up."""
+        before = before or self.store.one("SELECT stamp, problem FROM videos WHERE server = ? AND path = ?", server, row["path"]) or ("", "")
+        title, accepted = self.title_id(server, row["path"]), self.store.one("SELECT problem FROM accepted WHERE server = ? AND path = ?", server, row["path"])
+        if before[0] and row["stamp"] and before[0] != row["stamp"]:  # another video now, so what was found doesn't count any more
+            self.store.write("DELETE FROM candidates WHERE title = ?", title)
+            self.store.write("DELETE FROM accepted WHERE server = ? AND path = ?", server, row["path"])
+            self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'choose'", title)
+            self.store.write("UPDATE titles SET offer = '{}' WHERE id = ?", title)
+        elif accepted and accepted[0] == row["problem"]:
+            row = {**row, "problem": ""}
+        self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", server, row["path"], title,
+                         row["stamp"], row["zh"], row["en"], row["problem"], len(row["unsaved"]), row.get("ask", ""))
+        if row["problem"] != before[1] and row["zh"] == "file" and row["problem"]:
+            self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
+            self.add_task(title, "own")  # perhaps the file only needs another timing
+        return title
+
+    def library(self, server, rows):
+        """The full list of a server, sent after it looked for new videos."""
+        before = {path: (stamp, problem) for path, stamp, problem in self.store.read("SELECT path, stamp, problem FROM videos WHERE server = ?", server)}
+        known = {stamp for stamp, _ in before.values()}  # by size and time, because a renamed video isn't new
+        self.store.write("DELETE FROM videos WHERE server = ?", server)
+        for row in rows:
+            title = self.remember(server, row, before.get(row["path"], ("", "")))
+            if before and row["stamp"] not in known and not row["zh"] and not row["unsaved"]:
+                self.arrived(title)
+
+    def arrived(self, title):
+        """A new video has no Chinese: search now, and a few times more in the next two weeks."""
+        if self.options()["search_new"]:
+            self.store.write("UPDATE titles SET state = '', tries = 0, again = ? WHERE id = ?", time.time() + AGAIN[0] * 86400, title)
+            self.add_task(title, "online", after=time.time() + SETTLE)
+
+    def imported(self, server, payload):
+        """Radarr or Sonarr finished an import."""
+        if payload.get("eventType") != "Download":
+            return
+        files = [payload.get("movieFile"), payload.get("episodeFile"), *(payload.get("episodeFiles") or [])]
+        about = payload.get("movie") or payload.get("series") or {}
+
+        def inside(found):
+            paths = {f["path"] for f in found if isinstance(f, dict) and isinstance(f.get("path"), str)}
+            return sorted(m[1] for m in (re.search(r"/((?:movies|tv)/.+)$", path) for path in paths) if m)
+        new = inside(files)
+        for path in inside(payload.get("deletedFiles") or []):  # the version that this one replaces
+            if path not in new:
+                self.store.write("DELETE FROM videos WHERE server = ? AND path = ?", server, path)
+        for path in new:
+            self.send(server, "save", path, about={"new": True, "imdb": str(about.get("imdbId") or "")})
+
+    # --- searching ------------------------------------------------------------------------------
+    def title(self, ident):
+        row = self.store.one("SELECT * FROM titles WHERE id = ?", ident)
+        return Title(*row) if row else None
+
+    def wanted(self, title):
+        """Videos of a title that need Chinese, have a Chinese file with a problem, or should get another one (redo)."""
+        rows = self.store.read("SELECT path, v.stamp, zh, problem FROM videos v JOIN titles t ON t.id = v.title WHERE t.id = ? AND v.stamp != '' "
+                               "AND (zh = '' OR zh = 'file' AND problem != '' OR redo) ORDER BY path", title)
+        return [Video(*row) for row in rows]
+
+    def add_task(self, title, kind, ref="", after=0):
+        with self.store.together():
+            if self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = ? AND ref = ?", title, kind, ref):
+                self.store.write("UPDATE tasks SET after = ? WHERE title = ? AND kind = ? AND ref = ?", after, title, kind, ref)
+            else:
+                self.store.write("INSERT INTO tasks(title, kind, ref, after) VALUES(?, ?, ?, ?)", title, kind, ref, after)
+        self.nudge()
+
+    def search(self, titles):
+        for ident in titles:
+            self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state IN ('skipped', 'none')", ident)
+            self.add_task(ident, "online")
+
+    def redo(self, title):
+        """The user wants another subtitle than the one that is there. Nothing is replaced until they choose one."""
+        self.store.write("UPDATE titles SET redo = 1, seen = '{}' WHERE id = ?", title)
+        self.search([title])
+
+    def stop(self):
+        self.store.write("DELETE FROM tasks WHERE kind = 'online'")
+        if self.working and self.working["kind"] == "online":
+            self.halt = True
+            self.send(self.working["server"], "forget")
+
+    def resume(self):
+        """Try r3sub again now, although it asked for a break."""
+        self.store.set("quiet", {"until": 0})
+        self.store.set("shut", {"until": 0})
+        self.store.write("UPDATE tasks SET after = 0 WHERE kind = 'online'")
+        self.nudge()
+
+    def searcher(self):
+        while True:
+            try:
+                self.step()
+            except Exception:
+                traceback.print_exc()
+                time.sleep(30)
+
+    def step(self):
+        """Do the next piece of searching or checking, if there is any."""
+        now, ticks = time.time(), self.ticks
+        for ident, tries in self.store.read("SELECT id, tries FROM titles WHERE again > 0 AND again <= ?", now):
+            later = AGAIN[tries + 1] - AGAIN[tries] if tries + 1 < len(AGAIN) else 0
+            wanted = self.title(ident).state != "choose" and bool(self.wanted(ident))
+            self.store.write("UPDATE titles SET again = ?, tries = ? WHERE id = ?", now + later * 86400 if later and wanted else 0, tries + 1, ident)
+            if wanted and self.options()["search_new"]:
+                self.add_task(ident, "online")
+        online = self.store.setting("quiet", {"until": 0})["until"] <= now
+        task = self.store.one("SELECT id, title, kind, ref FROM tasks WHERE after <= ? AND (kind != 'online' OR ?) "
+                              "ORDER BY kind = 'online', id LIMIT 1", now, online)
+        if not task:
+            return self.wait(ticks, 15)
+        ident, title, kind, ref = task
+        found, note, later, self.halt, self.failed = self.title(title), None, 0, False, set()
+        if found:
+            self.working = {"id": title, "name": self.heading(found), "server": found.server, "kind": kind, "what": "starting"}
+        try:
+            if found:
+                note = {"online": self.search_online, "own": self.check_own, "upload": self.check_upload, "review": self.review}[kind](found, ref)
+            elif kind == "sort":
+                self.sort(int(ref))
+        except ByHand as error:
+            note, later = str(error), error.until
+        except (Blocked, Unreachable) as error:
+            self.store.set("quiet", {"until": now + (error.wait if isinstance(error, Blocked) else 1800), "why": str(error)})
+            print(error, flush=True)
+            return
+        except Offline:
+            self.store.write("UPDATE tasks SET after = ? WHERE id = ?", now + 300, ident)
+            return
+        except NoAnswer:
+            self.store.write("UPDATE tasks SET after = ? WHERE id = ?", now + max(60, self.ai.rested - time.monotonic()), ident)
+            self.settle(title)
+            return
+        except Stopped:
+            pass
+        except (Failed, Unusable) as error:
+            note = str(error)[:1].upper() + str(error)[1:]
+        except Exception as error:
+            traceback.print_exc()
+            note = f"Something went wrong: {type(error).__name__}"
+        finally:
+            self.working = ""
+        if later:
+            self.store.write("UPDATE tasks SET after = ? WHERE id = ?", later, ident)
+        else:
+            self.store.write("DELETE FROM tasks WHERE id = ?", ident)
+        if found:
+            if self.judge_is() == "ai" and not found.redo:
+                if kind != "review" and any(self.sure(r) for row in self.choices(title) for r in row[4].values()):
+                    self.add_task(title, "review", kind)
+                elif "own" in (kind, ref) and self.options()["r3sub"] and any(v.zh == "file" for v in self.wanted(title)) and self.title(title).state != "saving":
+                    self.add_task(title, "online")  # another timing didn't help, so look for another file
+            self.settle(title, note)
+
+    def say(self, what):
+        if self.halt and self.working and self.working["kind"] == "online":
+            raise Stopped
+        if self.working:
+            self.working = {**self.working, "what": what}
+
+    def settle(self, title, note=None):
+        """Work out what the page should show for a title."""
+        found = self.title(title)
+        if not found or found.state == "skipped" or found.state == "saving" and title in self.adding.values():
+            return
+        paths = {v.path for v in self.wanted(title)}
+        rows = self.store.read("SELECT results FROM candidates WHERE title = ?", title)
+        good = any(self.usable(r) and path in paths for results, in rows for path, r in json.loads(results).items())
+        note = found.note if note is None else note
+        if self.judge_is() == "ai" and not found.redo:
+            if good and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", title):
+                note = "Found something. The AI checks it next" if self.ai.state == "connected" else "Found something. It waits until the AI can check it"
+            good = False  # nobody is asked; it is searched for again later
+        state = "" if not paths else "choose" if good else "none" if note else ""
+        self.store.write("UPDATE titles SET state = ?, note = ? WHERE id = ?", state, note if state == "none" else "", title)
+
+    @staticmethod
+    def usable(result):
+        return result["verdict"] in ("fits", "unsure")
+
+    @staticmethod
+    def sure(result):
+        """The timing leaves no doubt, so only the words still have to be checked."""
+        return result["verdict"] == "fits" and not long_gap(result["missing"], result.get("until") or result["ends"])
+
+    def references(self, title, videos, quick=False):
+        """{path: when people talk in it}, asking the video's server for what isn't known yet. quick: only if no video has to be read in full."""
+        found, asked, ask = {}, {}, []
+        for video in (v for v in videos if v.path not in self.failed):
+            row = self.store.one("SELECT body FROM refs WHERE server = ? AND path = ? AND stamp = ?", title.server, video.path, video.stamp)
+            if row:
+                found[video.path] = json.loads(row[0])
+            else:
+                ask.append(video)
+        if ask and not self.connected(title.server):
+            raise Offline
+        with self.store.together():
+            for video in ask:
+                ident = self.send(title.server, "reference", video.path, about={"quick": quick})
+                self.awaited.add(ident)
+                asked[ident] = video
+        everything, heard = set(asked), time.monotonic()
+        try:
+            while asked and time.monotonic() - heard < SILENCE:
+                self.say(f"comparing the timing with {amount(len(asked), 'video')}")
+                if not self.connected(title.server):
+                    raise Offline
+                ticks, ready = self.ticks, [i for i in asked if i in self.answers]
+                for ident in ready:
+                    answer, video, heard = self.answers.pop(ident), asked.pop(ident), time.monotonic()
+                    if answer["ok"]:
+                        found[video.path] = answer["reference"]
+                    else:
+                        self.failed.add(video.path)  # reading it again for the next download wouldn't help
+                if not ready:
+                    self.wait(ticks, 5)
+        finally:
+            self.awaited -= everything
+            for ident in everything:
+                self.answers.pop(ident, None)
+        return found
+
+    def find(self, title):
+        """What r3sub has for this film or season."""
+        found = {}
+        for query in ([title.imdb] if title.imdb else []) + variants(title.name):
+            self.say("searching r3sub")
+            for result in self.site.search(query):
+                if (title.imdb and result["imdb"] == title.imdb) or same_title(title.name, title.year, result):
+                    found[result["id"]] = result
+            if found:
+                break
+        numbers = collections.Counter(r["imdb"] for r in found.values() if r["imdb"])
+        if not title.imdb and numbers:  # next time the search is exact
+            self.store.write("UPDATE titles SET imdb = ? WHERE server = ? AND folder = ?", numbers.most_common(1)[0][0], title.server, title.folder)
+        return [r for r in found.values() if title.season < 0 or not r["seasons"] or title.season in r["seasons"]]
+
+    def order(self, result, release):
+        """Most promising first: Blu-ray for a Blu-ray, the preferred type, official over fan translations, then the same source as the video."""
+        near = next((sources for sign, sources in RELEASES if re.search(sign, release, re.I)), ())
+        prefer = {"sup": "SUP", "srt": "SRT"}[self.options()["prefer"]]
+        fans = result["source"] in ("個人翻譯", "字幕組翻譯", "中國官方譯本", "其他", "")
+        other = bool(DISC.search(release)) and result["source"] not in DISC_SOURCES
+        return (other, prefer not in result["kinds"], fans, near.index(result["source"]) if result["source"] in near else 9)
+
+    def search_online(self, title, _):
+        wanted = self.wanted(title.id)
+        if not wanted:
+            return ""
+        if not self.options()["r3sub"]:
+            raise Failed("searching r3sub is switched off in Settings")
+        shut, offer = self.shut(), json.loads(title.offer or "{}")
+        if shut and offer.get("found") and offer["at"] > time.time() - OFFERED:
+            raise ByHand(shut)  # nothing would be different
+        found, seen, stamps = self.find(title), json.loads(title.seen), {v.stamp for v in wanted}
+        suitable = [r for r in found if (not r["languages"] or "繁" in r["languages"]) and "香港" not in r["source"]
+                    and (not r["kinds"] or set(r["kinds"]) & {"SRT", "ASS", "SSA", "SUP"})]
+        fresh = sorted((r for r in suitable if stamps - set(seen.get(r["id"], []))), key=lambda r: self.order(r, wanted[0].path))
+        season = title.season if title.season >= 0 else None
+        episodes = [episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted]
+        tried = fitting = 0
+        odd, left = None, []
+        for result in fresh[:LOOKS]:
+            if tried >= MOST or fitting >= ENOUGH:
+                break
+            folder, files, failed = "r3-" + result["id"], [], False
+            try:
+                files = self.unpacked(folder)
+                if not files and shut:
+                    left.append(result)
+                    continue
+                if not files:
+                    self.say("looking at what r3sub has")
+                    names, form = self.site.look(result["id"])
+                    if worth_downloading(names, episodes, season):
+                        self.say("downloading from r3sub")
+                        files = unpack(self.site.download(result["id"], form), os.path.join(self.downloads, folder), form.get("filename", ""))
+            except (Unusable, Failed) as error:  # one odd page or archive says nothing about the others
+                print(f"r3sub {result['id']}: {error}", flush=True)
+                odd, failed = error, isinstance(error, Failed)
+            except Blocked as error:  # searching may still be allowed, so find out what the user could download
+                print(error, flush=True)
+                shut = self.store.set("shut", {"until": time.time() + error.wait, "why": str(error)})["until"]
+                left.append(result)
+                continue
+            if files:
+                tried += 1
+                about = {"heading": SOURCES.get(result["source"], result["source"] or "Unknown source"), "title": result["title"],
+                         "address": f"https://r3sub.com/show.php?id={result['id']}", "sure": result["languages"] == ["繁"]}
+                each = self.judge_each(title, wanted, folder, files, about["sure"])
+                fitting += any(sum(r["verdict"] == "fits" and not r["missing"] for r in results.values()) == len(wanted) for results in each)
+                self.candidate(title, "r3sub", folder, about, each)
+            if not failed:  # otherwise the next search tries it again
+                seen[result["id"]] = sorted(stamps | set(seen.get(result["id"], [])))
+                self.store.write("UPDATE titles SET seen = ? WHERE id = ?", json.dumps(seen), title.id)
+        self.store.write("UPDATE titles SET offer = ? WHERE id = ?", json.dumps({"at": time.time(), "found": [self.offered(r) for r in left[:6]]} if left else {}), title.id)
+        self.choose_alone(title)
+        if left and fitting < ENOUGH:
+            raise ByHand(shut)
+        if self.failed and len(self.failed) == len(wanted):
+            return "The video couldn't be read, so nothing could be compared"
+        if tried:
+            return f"{amount(tried, 'download')} checked, nothing fits"
+        if odd:
+            raise odd
+        if not found:
+            return "Nothing on r3sub yet"
+        return "r3sub has nothing usable in Traditional Chinese" if not suitable else "Nothing new on r3sub"
+
+    def shut(self):
+        """Until when only browsers may download from r3sub, or 0."""
+        until = self.store.setting("shut", {"until": 0})["until"]
+        return until if until > time.time() else 0
+
+    @staticmethod
+    def offered(result):
+        """What the page needs to know about something that the user could download."""
+        kinds = "/".join(dict.fromkeys(KINDS.get(kind.lower(), kind) for kind in result["kinds"]))
+        return {"about": " ".join(filter(None, (SOURCES.get(result["source"], result["source"]), kinds))) or "Subtitle", "title": result["title"],
+                "address": f"https://r3sub.com/show.php?id={result['id']}"}
+
+    def unpacked(self, folder):
+        """The files of an earlier download, so a pack with several seasons is fetched only once."""
+        try:
+            with open(os.path.join(self.downloads, folder, "files.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def judge(self, title, wanted, folder, files, sure):
+        """{path: the best file for it and how it fits}"""
+        season, place, results = title.season if title.season >= 0 else None, os.path.join(self.downloads, folder), {}
+        files = with_traditional(place, files, sure)  # reading a video takes longer, so this comes first
+        episodes = {v.path: episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted}
+        inside = {episode_of(f["name"], season) if season is not None else None for f in files}
+        for path, reference in self.references(title, [v for v in wanted if episodes[v.path] in inside and (season is None or episodes[v.path])]).items():
+            best = best_for(place, files, reference, episodes[path], season)
+            if best:
+                results[path] = best
+        return results
+
+    def judge_each(self, title, wanted, folder, files, sure):
+        """[what judge() says]. Several picture files whose names don't tell which Chinese they are count one by one, so that the AI can."""
+        unclear = [f for f in files if f["kind"] == "sup" and not language_of(f["name"])] if title.season < 0 else []
+        groups = [[f for f in files if f not in unclear], *([f] for f in unclear[:8])] if len(unclear) > 1 else [files]
+        return [results for results in (self.judge(title, wanted, folder, group, sure) for group in groups if group) if results]
+
+    def candidate(self, title, source, folder, about, each):
+        if each:
+            with self.store.together():
+                self.store.write("DELETE FROM candidates WHERE title = ? AND folder = ?", title.id, folder)
+                for results in each:
+                    self.store.write("INSERT INTO candidates(title, source, folder, about, results) VALUES(?, ?, ?, ?, ?)",
+                                     title.id, source, folder, json.dumps(about), json.dumps(results))
+
+    def check_upload(self, title, ref):
+        """A file that the user downloaded and dropped on the page."""
+        given = json.loads(ref)
+        files = self.unpacked(given["folder"])
+        each = self.judge_each(title, self.wanted(title.id), given["folder"], files, False) if files else []
+        self.candidate(title, "upload", given["folder"], {"heading": given["name"], "title": "", "address": "", "sure": False}, each)
+        if self.failed and not each:
+            return "The video couldn't be read, so your file couldn't be compared"
+        return "Your file doesn't fit this version" if each else "Your file has no Traditional Chinese for this title"
+
+    def check_own(self, title, _):
+        """The Chinese file next to the video has a problem. See if another timing solves it."""
+        wanted = [v for v in self.wanted(title.id) if v.zh == "file"]
+        for video in wanted:  # ask again, because the answer then includes the file itself
+            self.store.write("DELETE FROM refs WHERE server = ? AND path = ?", title.server, video.path)
+        folder, results = f"own-{title.id}", {}
+        shutil.rmtree(os.path.join(self.downloads, folder), ignore_errors=True)
+        os.makedirs(os.path.join(self.downloads, folder))
+        for path, reference in self.references(title, wanted).items():
+            current = reference.get("current")
+            if current:
+                kind = current["name"].rsplit(".", 1)[1].lower()
+                item = {"name": current["name"], "kind": kind, "file": f"{len(results)}.{kind}", "remarks": []}
+                with open(os.path.join(self.downloads, folder, item["file"]), "wb") as f:
+                    f.write(base64.b64decode(current["data"]))
+                best = best_for(os.path.join(self.downloads, folder), [item], reference, None, None)
+                if best and best["verdict"] == "fits" and (abs(best["shift"]) > 0.3 or abs(best["speed"] - 1) > 1e-5):
+                    results[path] = best
+        self.candidate(title, "own", folder, {"heading": "The file you have now", "title": "", "address": "", "sure": True}, [results] if results else [])
+        return ""
+
+    # --- files that the user downloaded, for any title ------------------------------------------
+    def lacking(self):
+        """The titles that need Chinese, those that the user was asked to download something for first."""
+        found = [Title(*row) for row in self.store.read(
+            "SELECT * FROM titles WHERE state != 'saving' AND id IN (SELECT title FROM videos WHERE stamp != '' AND (zh = '' OR zh = 'file' AND problem != '')) OR redo ORDER BY id")]
+        return sorted(found, key=lambda title: (not json.loads(title.offer or "{}").get("found"), title.state != "none"))
+
+    def drop(self, name, raw):
+        """Take a file for whichever title it belongs to. Its names may tell, otherwise the timing has to."""
+        folder, titles, found, problem = "up-" + uuid.uuid4().hex[:12], self.lacking(), set(), ""
+        try:
+            files = unpack(raw, os.path.join(self.downloads, folder), name)
+            found = set().union(*(named_in(f["name"], titles) for f in files)) or named_in(name, titles)
+        except Unusable as error:
+            problem = str(error)[:1].upper() + str(error)[1:]
+        ident = self.store.write("INSERT INTO drops(at, name, folder, problem) VALUES(?, ?, ?, ?)", time.time(), name, folder, problem)
+        if found:
+            self.assign(ident, *sorted(found))
+        elif not problem:
+            self.add_task(0, "sort", str(ident))
+
+    def assign(self, ident, *titles):
+        """Compare a dropped file with these titles."""
+        row = self.store.one("SELECT name, folder, titles FROM drops WHERE id = ? AND problem = ''", ident)
+        if not row or not all(map(self.title, titles)):
+            raise Unusable("that isn't there any more")
+        self.store.write("UPDATE drops SET titles = ? WHERE id = ?", json.dumps(sorted({*json.loads(row[2]), *titles})), ident)
+        for title in titles:
+            self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
+            self.add_task(title, "upload", json.dumps({"folder": row[1], "name": row[0]}))
+
+    def sort(self, ident):
+        """Find the film for a dropped file by its timing, which is like a fingerprint."""
+        name, folder = self.store.one("SELECT name, folder FROM drops WHERE id = ?", ident)
+        place, films = os.path.join(self.downloads, folder), [title for title in self.lacking() if title.season < 0][:GUESSES]
+        self.working = {"id": 0, "name": name, "server": self.name, "kind": "sort", "what": "finding out which film this is"}
+        files = with_traditional(place, self.unpacked(folder) or [], False)
+        for title in films if files else ():
+            for reference in self.references(title, self.wanted(title.id)[:1], quick=True).values():
+                best = best_for(place, files, reference, None, None) if reference["kind"] == "lines" else None
+                if best and best["verdict"] == "fits":
+                    return self.assign(ident, title.id)
+
+    def dropped(self):
+        """What became of the files that were dropped in the last day, newest first: a row for each title."""
+        rows = []
+        for ident, name, folder, titles, problem in self.store.read(
+                "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? ORDER BY id DESC LIMIT 20", time.time() - 86400):
+            row = {"id": ident, "name": name, "title": 0, "text": problem, "state": "problem"}
+            if json.loads(titles):
+                rows += [{**row, "title": title, **self.outcome(title, folder)} for title in json.loads(titles) if self.title(title)]
+            elif problem:
+                rows.append(row)
+            elif self.store.one("SELECT 1 FROM tasks WHERE kind = 'sort' AND ref = ?", str(ident)):
+                rows.append({**row, "text": "Finding out which film this is", "state": "busy"})
+            else:
+                rows.append({**row, "text": "Couldn't tell which film this is", "state": "ask"})
+        return rows
+
+    def outcome(self, ident, folder):
+        """What became of a dropped file for one title, in words."""
+        title, wanted = self.title(ident), {v.path for v in self.wanted(ident)}
+        found = {"name": self.heading(title), "text": "", "state": "busy"}
+        if self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'upload' AND instr(ref, ?)", ident, folder):
+            return {**found, "text": "Comparing the timing"}
+        results = [r | {"path": path} for body, in self.store.read("SELECT results FROM candidates WHERE title = ? AND folder = ?", ident, folder)
+                   for path, r in json.loads(body).items()]
+        used = [r for r in results if r.get("used")]
+        if used and ident in self.adding.values():
+            return {**found, "text": "Saving it next to the video"}
+        done = [r for r in used if r["path"] not in wanted]
+        if done:
+            words = [KINDS[done[0]["kind"]], self.change_words(done[0]) if title.season < 0 else f"for {amount(len(done), 'episode')}",
+                     "checked by the AI" if all((r.get("review") or {}).get("ok") for r in done) else ""]
+            return {**found, "text": " · ".join(filter(None, words)), "state": "added"}
+        if not wanted:
+            return {**found, "text": "Chinese is in place here", "state": "added"}
+        if any(self.sure(r) and not r.get("review") for r in results) and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", ident):
+            return {**found, "text": "The AI checks it next" if self.ai.state == "connected" else "It waits until the AI can check it"}
+        if title.state == "choose":
+            return {**found, "text": "It's up to you", "state": "look"}
+        gap = next((long_gap(r["missing"], r.get("until") or r["ends"]) for r in results if r["verdict"] == "fits" and not self.sure(r)), None)
+        if gap and not any(r.get("review") for r in results):  # perhaps only a song, but the user should know
+            return {**found, "text": f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}", "state": "look"}
+        why = [r["review"]["why"] for r in results if r.get("review")]
+        return {**found, "text": f"The AI isn't convinced: {why[0]}" if why else title.note or "It doesn't fit this version", "state": "look" if results else "problem"}
+
+    # --- choosing -------------------------------------------------------------------------------
+    def choices(self, title):
+        """The candidates of a title, best first, as (row id, source, folder, about, results)."""
+        paths, prefer = {v.path for v in self.wanted(title)}, self.options()["prefer"]
+        rows = []
+        for ident, source, folder, about, results in self.store.read("SELECT id, source, folder, about, results FROM candidates WHERE title = ? ORDER BY id", title):
+            results = {path: r for path, r in json.loads(results).items() if path in paths}
+            if results:
+                rows.append((ident, source, folder, json.loads(about), results))
+
+        def rank(row):
+            results, disc = list(row[4].values()), row[1] == "r3sub" and row[3]["heading"] in [SOURCES[s] for s in DISC_SOURCES]
+            # made for the same disc as the video: always first, unless its timing shows that it is for another version
+            same = disc and any(self.usable(r) and DISC.search(path) for path, r in row[4].items())
+            gaps = sum(bool(r["missing"]) for r in results)
+            return (not same, -sum(r["verdict"] == "fits" for r in results), min(ORDER[r["verdict"]] for r in results), 0 if same else gaps,
+                    sum(bool(r["remarks"]) for r in results), results[0]["kind"] != prefer, gaps, row[0])
+        return sorted(rows, key=rank)
+
+    def choose_alone(self, title):
+        """Use the best one without asking, if the user wants that and there is no doubt at all."""
+        rows, wanted = self.choices(title.id), self.wanted(title.id)
+        if self.judge_is() != "timing" or not rows:
+            return
+        results = rows[0][4]
+        if len(results) == len(wanted) and all(r["verdict"] == "fits" and not r["missing"] and not r["remarks"] and r["kind"] != "sup" for r in results.values()):
+            self.use(rows[0][0])
+
+    def review(self, title, _):
+        """Let the AI read what fits by its timing, best first, and use the first one that it agrees with for every video."""
+        rows, chosen, refused, wanted = self.choices(title.id), collections.defaultdict(set), 0, self.wanted(title.id)
+        for video in wanted:
+            for ident, _, _, _, results in rows:
+                result = results.get(video.path)
+                if result and self.sure(result):
+                    verdict = result.get("review") or self.inspect(title, ident, video.path)
+                    if verdict["ok"]:
+                        chosen[ident].add(video.path)
+                        break
+                    refused += 1
+        for ident, paths in chosen.items():
+            self.use(ident, paths)
+        if sum(map(len, chosen.values())) == len(wanted):
+            return ""
+        return f"The AI checked {amount(refused, 'subtitle')} and wasn't convinced" if refused else title.note or "Nothing fits without doubt"
+
+    def inspect(self, title, ident, path):
+        """Have the AI compare lines of one download with what is said in one video, and remember the outcome."""
+        answers, name, episode = [], f"the film {title.name}" if title.season < 0 else f"the series {title.name}", episode_of(path.rsplit("/", 1)[-1])
+        name += f" ({title.year})" if title.year else ""
+        name += f", season {episode[0]}, episode {episode[1]}" if title.season >= 0 and episode else ""
+        ok, why = None, "the lines couldn't be read"
+        for turn in range(REVIEWS):
+            self.say(f"the AI reads {short(path)}")
+            views = [self.preview(ident, path, 2 * turn + more) for more in (0, 1)]
+            view, lines = views[0], telling([line for one in views for line in one["lines"]], bool(views[0]["source"]))
+            if not lines:
+                break
+            answers.append(self.ai.compare(name, lines))
+            ok, why = agrees(answers, any(line["chinese_png"] for line in lines), not view["source"])
+            if ok is not None or not view["others"]:
+                break
+        return self.note(ident, path, review={"ok": bool(ok), "why": why})["review"]
+
+    def note(self, ident, path, **more):
+        """Remember something about one video of a candidate."""
+        with self.store.together():
+            row = self.store.one("SELECT results FROM candidates WHERE id = ?", ident)
+            results = json.loads(row[0]) if row else {path: {}}
+            results[path].update(more)
+            self.store.write("UPDATE candidates SET results = ? WHERE id = ?", json.dumps(results), ident)
+        return results[path]
+
+    def take_back(self, server, path, placed):
+        """The user doesn't want a download that was added. The AI must not add it once more."""
+        self.ask(server, "remove", path, placed=placed)
+        title = self.title_id(server, path)
+        for ident, results in self.store.read("SELECT id, results FROM candidates WHERE title = ?", title):
+            if json.loads(results).get(path, {}).get("used"):
+                self.note(ident, path, used=False, review={"ok": False, "why": "you took it back"})
+        self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+        self.settle(title)
+
+    def use(self, ident, only=None):
+        """Put a chosen subtitle next to its videos, with its timing corrected. Returns how many videos that is for.
+
+        only: the user looked at this one video and wants the subtitle for it, even if it doesn't seem to fit. Or several, as a set.
+        """
+        only = {only} if isinstance(only, str) else only
+        row = self.store.one("SELECT title, folder, about, results FROM candidates WHERE id = ?", ident)
+        if not row:
+            raise Unusable("that choice isn't there any more")
+        title, folder, about, results = self.title(row[0]), row[1], json.loads(row[2]), json.loads(row[3])
+        wanted = {v.path: v for v in self.wanted(title.id)}
+        chosen = {path: r for path, r in results.items() if path in wanted and (path in only if only else self.usable(r))}
+        if not chosen and only:
+            raise Unusable("this video doesn't need it any more")
+        if not chosen:
+            raise Unusable("this one doesn't fit your version")
+        with self.store.together():  # so that no answer is handled before all of these are noted
+            for path, result in chosen.items():
+                speed, shift = result["speed"], result["shift"]
+                data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], lambda t: t * speed + shift)
+                digest = hashlib.sha256(data).hexdigest()
+                with open(os.path.join(self.files, digest), "wb") as f:
+                    f.write(data)
+                moved = (", timing corrected" if self.shift_words([result]) else "") + ("" if self.usable(result) else ", used anyway") + (
+                    ", checked by the AI" if (result.get("review") or {}).get("ok") else "")
+                self.note(ident, path, used=True)
+                command = self.send(title.server, "add", path, file=digest, sha256=digest, type=result["kind"],
+                                    replace=wanted[path].zh == "file", about={"from": about["heading"] + moved})
+                self.adding[command] = title.id
+            # after one episode of a season, the others can still be chosen
+            self.store.write("UPDATE titles SET state = 'saving', again = 0, redo = ? WHERE id = ?", int(title.redo and len(chosen) < len(wanted) and bool(only)), title.id)
+        return len(chosen)
+
+    def skip(self, title):
+        """Leave a title as it is: no more searching, and no more questions about the files it has."""
+        with self.store.together():
+            self.store.write("DELETE FROM tasks WHERE title = ?", title)
+            self.store.write("INSERT OR REPLACE INTO accepted SELECT server, path, problem FROM videos WHERE title = ? AND problem != '' AND stamp != ''", title)
+            self.store.write("UPDATE videos SET problem = '' WHERE title = ? AND stamp != ''", title)
+            self.store.write("UPDATE titles SET state = CASE WHEN redo THEN '' ELSE 'skipped' END, again = 0, redo = 0 WHERE id = ?", title)
+        if self.working and self.working["id"] == title:
+            self.stop()
+
+    def upload(self, title, name, raw):
+        """A subtitle from the user. Raises Unusable at once if it can't be opened."""
+        if not self.title(title):
+            raise Unusable("that title isn't there any more")
+        folder = "up-" + uuid.uuid4().hex[:12]
+        unpack(raw, os.path.join(self.downloads, folder), name)
+        self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
+        self.add_task(title, "upload", json.dumps({"folder": folder, "name": name}))
+
+    def chosen(self, ident, path):
+        """(server, folder of the download, about, result, reference) for one video of a candidate."""
+        row = self.store.one("SELECT c.folder, c.results, t.server, c.about FROM candidates c JOIN titles t ON t.id = c.title WHERE c.id = ?", ident)
+        result = row and json.loads(row[1]).get(path)
+        if not result:
+            raise Unusable("that choice isn't there any more")
+        reference = self.store.one("SELECT body FROM refs WHERE server = ? AND path = ?", row[2], path)
+        if not reference:
+            raise Unusable("the video changed, so search again to compare it")
+        return row[2], os.path.join(self.downloads, row[0]), json.loads(row[3]), result, json.loads(reference[0])
+
+    def preview(self, ident, path, turn=0, part=None):
+        """Lines spread over a video, others for every turn, or those of one part (start, end), next to the Chinese."""
+        server, folder, about, result, reference = self.chosen(ident, path)
+        view = Preview(folder, result, reference)
+        numbers, others = (view.between(*part), False) if part else view.spread(turn)
+        lines, unread = [view.show(i) for i in numbers], bool(reference.get("words")) and not view.texts
+        if not view.heard and not reference.get("words") and lines:
+            try:
+                found = dict(self.ask(server, "peek", path, starts=[line["at"] for line in lines])["pictures"])
+            except Unusable:
+                found = {}
+            for line in lines:
+                line["png"] = found.get(line["at"])
+            unread = not found
+        return {"lines": lines, "others": others, "unread": unread, "source": "" if view.heard else reference["source"],
+                "changed": f"{about['heading']}, {self.change_words(result)}"}
+
+    def checks(self, ident, path):
+        """Every part of a video that was compared, and what came out."""
+        _, folder, _, result, reference = self.chosen(ident, path)
+        return [{name: part.get(name) for name in ("at", "end", "english", "chinese", "state", "shift")}
+                for part in compare(reference, parse(load(folder, result), result["kind"]))["parts"]]
+
+    def file(self, ident):
+        """A corrected subtitle that a server has to put in place."""
+        if not re.fullmatch(r"[0-9a-f]{64}", ident) or not os.path.isfile(os.path.join(self.files, ident)):
+            raise Unusable("that file isn't there any more")
+        with open(os.path.join(self.files, ident), "rb") as f:
+            return f.read()
+
+    def save_missing(self, server):
+        """Save the built-in subtitles of every video on a server that has no files next to it yet."""
+        with self.store.together():
+            for path, in self.store.read("SELECT path FROM videos WHERE server = ? AND unsaved > 0 ORDER BY path", server):
+                self.send(server, "save", path)
+
+    def look(self, server, path, turn=0):
+        """Lines from the Chinese tracks of a video whose label isn't clear, others for every turn."""
+        answer = self.ask(server, "look", path, turn=turn)
+        return {"name": self.heading(self.title(self.title_id(server, path))) if path.startswith("movies/") else short(path),
+                "version": version(path), "question": answer["question"], "tracks": answer["tracks"], "compare": answer.get("compare"), "fix": self.options()["fix_labels"]}
+
+    def history(self, labels):
+        """What was done to the library: label changes, and subtitles that were saved."""
+        rows, added = ([{**entry, "name": short(entry["path"])} for entry in labels[part]] for part in ("labels", "added"))
+        return {"labels": rows, "added": added, "reading": [short(path) for path in labels["reading"]], "ai": self.ai.state,
+                "events": [event for event in self.latest(60) if not event["text"].startswith(("Label", "Chinese added"))]}
+
+    def ask(self, server, kind, path, **more):
+        """Let a server's engine do something small and wait for the answer."""
+        ident = self.send(server, kind, path, **more)
+        self.awaited.add(ident)
+        try:
+            until, ticks = time.monotonic() + 60, self.ticks
+            while ident not in self.answers:
+                if time.monotonic() > until or not self.connected(server):
+                    raise Unusable(f"{server} didn't answer")
+                self.wait(ticks, 5)
+                ticks = self.ticks
+            answer = self.answers.pop(ident)
+        finally:
+            self.awaited.discard(ident)
+        if not answer["ok"]:
+            raise Unusable(answer["text"])
+        return answer
+
+    # --- what the page shows --------------------------------------------------------------------
+    @staticmethod
+    def heading(title):
+        return title.name + ("" if title.season < 0 else ", specials" if title.season == 0 else f", season {title.season}")
+
+    def pause(self, server, on):
+        paused = set(self.store.setting("paused", [])) - {server} | ({server} if on else set())
+        self.store.set("paused", sorted(paused))
+        self.nudge()
+
+    def overview(self):
+        read = self.store.read
+        quiet, shut = self.store.setting("quiet", {"until": 0}), self.shut()
+        quiet = quiet if quiet["until"] > time.time() else None
+        put_off = {title for title, after in read("SELECT title, after FROM tasks WHERE kind = 'online'") if quiet or shut and after >= shut}
+        busy = {title for title, kind in read("SELECT title, kind FROM tasks") if kind != "online" or title not in put_off}
+        count, zh, en = self.store.one("SELECT count(*), sum(zh = 'file'), sum(en = 'file') FROM videos")
+        total = dict(read("SELECT title, count(*) FROM videos GROUP BY title"))
+        lacking, problems = collections.Counter(), collections.defaultdict(list)
+        for title, state, problem in read("SELECT title, zh, problem FROM videos WHERE (zh = '' OR problem != '') AND stamp != ''"):
+            if problem:
+                problems[title].append(problem)
+            else:
+                lacking[title] += 1
+        versions = collections.defaultdict(collections.Counter)
+        for title, path in read("SELECT title, path FROM videos"):
+            versions[title][version(path)] += 1
+        found = collections.Counter()
+        for title, results in read("SELECT title, results FROM candidates"):
+            found[title] += any(self.usable(r) for r in json.loads(results).values())
+        choose, missing, hand, asked = [], [], [], self.judge_is() != "ai"
+        for row in read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
+            title = Title(*row)
+            entry = {"id": title.id, "name": self.heading(title), "server": title.server, "busy": title.id in busy, "found": found[title.id],
+                     "state": title.state, "note": title.note, "version": listed(versions[title.id]), "count": lacking[title.id], "total": total.get(title.id, 0), "film": title.season < 0}
+            if not entry["total"]:
+                continue  # its videos are gone
+            bad = problems[title.id]
+            if title.state not in ("skipped", "saving") and (bad and asked or title.redo or title.state == "choose" and lacking[title.id]):
+                entry["why"] = "You asked for another subtitle" if title.redo else bad[0] if len(bad) == 1 else (
+                    f"{len(bad)} episodes have a Chinese file with a problem" if bad else
+                    "No Chinese" if title.season < 0 else f"{amount(lacking[title.id], 'episode')} without Chinese")
+                choose.append(entry)
+            elif (lacking[title.id] or bad) and title.state != "saving":
+                entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
+                if title.id not in busy and (title.id in put_off or title.state == "none"):  # the user may be able to get one
+                    hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "imdb": title.imdb})
+                else:
+                    missing.append(entry)
+        labels = [{"server": server, "path": path, "name": short(path), "ask": ask} for server, path, ask in
+                  read("SELECT server, path, ask FROM videos WHERE ask != '' ORDER BY path")]
+        unread = [{"server": server, "name": short(path), "why": problem} for server, path, problem in
+                  read("SELECT server, path, problem FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
+        unsaved, paused = dict(read("SELECT server, count(*) FROM videos WHERE unsaved > 0 GROUP BY server")), self.store.setting("paused", [])
+        return {"counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
+                "name": self.name,
+                "library": [{"working": self.connected(name), "paused": name in paused,
+                             "unsaved": unsaved.get(name, 0), **info["state"],
+                             "now": [{**job, "name": short(job["path"]) if job["path"] else ""} for job in info["state"]["now"]]}
+                            for name, info in sorted(self.servers.items())],
+                "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?)", shut or 1e12)[0], "quiet": quiet},
+                "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
+                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "options": self.options(),
+                "ai": self.ai.about(), "events": self.latest(15)}
+
+    def latest(self, most):
+        """The newest events, with those of several episodes in a row as one."""
+        found = []
+        for at, server, title, name, text, tone in self.store.read("SELECT at, server, title, name, text, tone FROM events ORDER BY id DESC LIMIT 200"):
+            last = found[-1] if found else None
+            if last and title and (last["title"], last["text"], last["tone"]) == (title, text, tone):
+                last["names"].add(name)
+            elif len(found) == most:
+                break
+            else:
+                found.append({"at": at, "server": server, "title": title, "names": {name}, "text": text, "tone": tone})
+        for event in found:
+            names = event.pop("names")
+            event["name"] = min(names) if len(names) == 1 else f"{self.heading(self.title(event['title']))}, {len(names)} episodes"
+        return found
+
+    @staticmethod
+    def by_hand(title):
+        """What to type into a site's search box."""
+        return variants(title.name)[-1] + ("" if title.season < 1 else f" S{title.season:02}")
+
+    def title_page(self, ident):
+        title = self.title(ident)
+        if not title:
+            raise Unusable("that title isn't there any more")
+        wanted, rows, shut = self.wanted(ident), self.choices(ident), self.shut()
+        sources = {source for source, in self.store.read(
+            "SELECT r.source FROM refs r JOIN videos v ON v.server = r.server AND v.path = r.path WHERE v.title = ?", ident)}
+        return {"id": ident, "name": self.heading(title), "server": title.server, "state": title.state, "note": title.note, "film": title.season < 0,
+                "redo": bool(title.redo), "connected": self.connected(title.server),
+                "searched": title.seen != "{}", "imdb": title.imdb, "total": self.store.one("SELECT count(*) FROM videos WHERE title = ?", ident)[0],
+                "version": listed(collections.Counter(version(path) for path, in self.store.read("SELECT path FROM videos WHERE title = ?", ident))),
+                "search": self.by_hand(title), "compared": sorted(sources),
+                "busy": self.working["what"] if self.working and self.working["id"] == ident else
+                "waiting" if self.store.one("SELECT 1 FROM tasks WHERE title = ? AND NOT (kind = 'online' AND after >= ?)", ident, shut or 1e12) else "",
+                "offers": json.loads(title.offer or "{}").get("found", []),
+                "videos": [{"path": v.path, "name": short(v.path), "file": v.path.rsplit("/", 1)[-1], "problem": v.problem} for v in wanted],
+                "labels": [{"server": title.server, "path": path, "name": short(path), "ask": ask} for path, ask in
+                           self.store.read("SELECT path, ask FROM videos WHERE title = ? AND ask != '' ORDER BY path", ident)],
+                "reading": self.store.one("SELECT count(*) FROM videos WHERE title = ? AND zh = 'check' AND ask = ''", ident)[0],
+                "candidates": [self.describe(row, len(wanted), number == 0, title.season < 0) for number, row in enumerate(rows)]}
+
+    @staticmethod
+    def shift_words(results):
+        """How the times have to change, in words. Empty if they already fit."""
+        speeds = {round(r["speed"], 3) for r in results}
+        if speeds != {1.0}:
+            return "Made for a faster or slower version"
+        shifts = sorted(r["shift"] for r in results)
+        middle = shifts[len(shifts) // 2]
+        if max(abs(s) for s in shifts) <= 0.3:
+            return ""
+        if shifts[-1] - shifts[0] > 1.5:
+            return f"Between {abs(min(shifts, key=abs)):.1f} and {abs(max(shifts, key=abs)):.1f} s off"
+        return f"{abs(middle):.1f} s too {'late' if middle < 0 else 'early'}"
+
+    @staticmethod
+    def change_words(result):
+        """What was done to the times of one subtitle, in words."""
+        speed, shift, words = result["speed"], result["shift"], []
+        if abs(shift) >= 0.05:
+            words.append(f"moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}")
+        if abs(speed - 1) > 1e-5:
+            words.append(f"speed adjusted {max(0.01, abs(speed - 1) * 100):.{1 if abs(speed - 1) > 0.0005 else 2}f}%")
+        return ", ".join(words) or "timing not changed"
+
+    def describe(self, row, wanted, first, film):
+        """One candidate, in words for the page."""
+        ident, source, folder, about, results = row
+        by = collections.defaultdict(list)
+        for result in results.values():
+            by[result["verdict"]].append(result)
+        good, any_one = by["fits"] + by["unsure"], next(iter(results.values()))
+        kinds = " and ".join(sorted({KINDS[r["kind"]] for r in results.values()}))
+        lines, moved = [], self.shift_words(good) if good else ""
+        if not good:
+            tag = ("Wrong version" if by["other cut"] else "Doesn't fit", "bad")
+            cut = next(iter(by["other cut"]), None)
+            lines.append(f"The timing jumps by {abs(cut['jump']):.0f} s at {clock(cut['jump_at'])}" if cut else "The timing doesn't match what is said")
+        elif not by["fits"]:
+            tag = ("Not sure", "warn")
+            lines.append("Only the sound could be compared, and it gave no clear answer. Check it before you keep it")
+        else:
+            tag = ("Best match", "ok") if first else ("Needs a shift", "warn") if moved else ("Fits", "ok")
+            points = [r for r in by["fits"] if r["typical"] is not None]
+            if points:
+                lines.append(f"Timing matches at {sum(r['good'] for r in points)} of {sum(r['points'] for r in points)} points")
+            else:
+                lines.append("Timing matches the sound of the video")
+        if moved:
+            lines.append(moved + ", corrected when saved")
+        gaps = [gap for r in good for gap in r["missing"]]
+        if film:
+            cover = "covers the whole film" if good and not gaps else ""
+            lines += [f"Nothing between {clock(a)} and {clock(b)}" for a, b in gaps[:2]]
+        else:
+            cover = f"fits {len(good)} of {amount(wanted, 'episode')}"
+            if gaps:
+                lines.append(f"{amount(sum(bool(r['missing']) for r in good), 'episode')} with a part that has no Chinese")
+        reviews = [r["review"] for r in results.values() if r.get("review")]
+        if len(reviews) == 1:
+            lines.append(f"The AI {'agrees' if reviews[0]['ok'] else 'is not convinced'}: {reviews[0]['why']}")
+        elif reviews:
+            lines.append(f"The AI agrees for {sum(r['ok'] for r in reviews)} of {len(reviews)} episodes")
+        for remark in sorted({x for r in good for x in r["remarks"]})[:2]:
+            lines.append(remark[:1].upper() + remark[1:])
+        place = {"r3sub": "r3sub", "upload": "your file", "own": "already next to the video"}[source]
+        return {"id": ident, "heading": about["heading"] + ("" if source == "upload" else ", Traditional Chinese"), "source": source, "address": about["address"],
+                "title": about["title"], "summary": " · ".join(x for x in (place, kinds, cover) if x), "tag": tag[0], "tone": tag[1], "usable": len(good), "lines": lines,
+                "file": any_one["name"] if film and source != "own" else "",
+                "episodes": [{"path": path, "name": short(path), "verdict": r["verdict"], "good": r["good"], "points": r["points"],
+                              "jump": clock(r["jump_at"]) if r["verdict"] == "other cut" else ""} for path, r in sorted(results.items())]}
+
+    # --- Jellyfin and tidying up ----------------------------------------------------------------
+    def chores(self):
+        checked = learned = tidied = 0
+        while True:
+            try:
+                rows = self.store.read("SELECT server, path, since FROM refresh")
+                if time.time() - checked > 600 or self.jellyfin_state in ("checking", "no key"):
+                    self.jellyfin_state, checked = self.jellyfin.state(), time.time()
+                if rows and self.jellyfin_state == "connected":
+                    unknown = set(self.jellyfin.refresh([(server, path) for server, path, _ in rows]))
+                    for server, path, since in rows:
+                        # Jellyfin may not have noticed a new video yet, so keep asking for a day
+                        if (server, path) not in unknown or time.time() - since > 86400:
+                            self.store.write("DELETE FROM refresh WHERE server = ? AND path = ? AND since = ?", server, path, since)
+                if self.jellyfin_state == "connected" and time.time() - learned > 86400:
+                    for (server, folder), imdb in self.jellyfin.shows().items():
+                        self.store.write("UPDATE titles SET imdb = ? WHERE server = ? AND folder = ? AND imdb = ''", imdb, server, folder)
+                    learned = time.time()
+            except Exception as error:
+                self.jellyfin_state = "not reachable"
+                print(f"Jellyfin: {error}", flush=True)
+            if time.time() - tidied > 86400:
+                self.tidy()
+                tidied = time.time()
+            time.sleep(300 if self.jellyfin_state == "connected" and self.store.one("SELECT 1 FROM refresh") else 20)
+
+    def tidy(self):
+        """Forget old downloads and messages that nobody needs any more."""
+        old, used = time.time() - 30 * 86400, {folder for folder, in self.store.read("SELECT folder FROM candidates")}
+        for name in os.listdir(self.downloads):
+            path = os.path.join(self.downloads, name)
+            if name not in used and os.path.getmtime(path) < old:
+                shutil.rmtree(path, ignore_errors=True)
+        for name in os.listdir(self.files):
+            path = os.path.join(self.files, name)
+            if os.path.getmtime(path) < time.time() - 7 * 86400:
+                os.unlink(path)
+        with self.store.together():
+            self.store.write("DELETE FROM events WHERE id <= (SELECT max(id) - 500 FROM events)")
+            self.store.write("DELETE FROM drops WHERE at < ?", time.time() - 7 * 86400)
+            self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
+                             "AND title NOT IN (SELECT id FROM titles WHERE redo)")
+
+    def start(self):
+        for ident, in self.store.read("SELECT id FROM titles WHERE state = 'saving'"):
+            self.settle(ident)  # it isn't known any more which files were still being saved
+        self.review_waiting()
+        for ident, in self.store.read("SELECT id FROM titles WHERE state = 'choose'"):
+            self.settle(ident)
+        for target in (self.searcher, self.chores):
+            threading.Thread(target=target, daemon=True).start()

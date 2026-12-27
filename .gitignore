@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# filled-in templates and tests with saved pages and subtitles stay at home
+unraid/*/
+tests/

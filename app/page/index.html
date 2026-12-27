@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Subtitle Scraper</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <img src="icon.png" alt="" width="28" height="28">
+    <h1>Subtitle Scraper <span class="sub" id="server"></span></h1>
+    <nav aria-label="Pages">
+      <a href="#/" data-page="home">Overview</a>
+      <a href="#/choose" data-page="choose">Choose</a>
+      <a href="#/history" data-page="history">History</a>
+      <a href="#/settings" data-page="settings">Settings</a>
+    </nav>
+  </div>
+</header>
+<p id="lost" role="alert" hidden>The app doesn't answer. Trying again…</p>
+<main id="page"><p class="sub">Loading…</p></main>
+<p id="note" role="status" hidden></p>
+<script src="app.js"></script>
+</body>
+</html>

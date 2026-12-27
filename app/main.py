@@ -1,0 +1,235 @@
+"""Starts the app: the web page, the searching, and the work on this server's own library."""
+import hmac
+import json
+import os
+import secrets
+import signal
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from ai import AI
+from app import App
+from downloads import BIGGEST, Unusable
+from engine import Engine
+from jellyfin import Jellyfin
+from r3sub import R3sub
+
+CONFIG, MEDIA = os.environ.get("CONFIG", "/config"), os.environ.get("MEDIA", "/media")
+SERVER, ADDRESS = os.environ.get("SERVER", ""), os.environ.get("ADDRESS", "").rstrip("/")
+HERE = "Library"  # what the library is called in the database, so that SERVER can be changed at any time
+PORT = int(os.environ.get("PORT", "7790"))
+PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png"}
+HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "no-referrer",
+           "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"}
+SMALL = 1 << 20  # bytes accepted in a request without a file
+
+
+def secret(name):
+    """A random key in the config folder that only this app can read, made on first use."""
+    path = os.path.join(CONFIG, name)
+    try:
+        with open(path, encoding="ascii") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as f:
+            f.write(secrets.token_urlsafe(24))
+        return secret(name)
+
+
+class Wrong(Exception):
+    """A request that can't be answered: (status, text)."""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "Subtitle-Scraper", "", 90
+    app = engine = hook = None
+
+    def log_message(self, *_):
+        """Nothing, because the address of an import contains a key."""
+
+    def reply(self, data, kind="application/json", status=200):
+        data = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(status)
+        for name, value in {**HEADERS, "Content-Type": kind, "Content-Length": str(len(data))}.items():
+            self.send_header(name, value)
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self, most):
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            raise Wrong(411, "The request has no length") from None
+        if not 0 <= size <= most:
+            raise Wrong(413, "That is too big")
+        data = self.rfile.read(size)
+        self.unread = False
+        if len(data) != size:
+            raise Wrong(400, "The request was cut off")
+        return data
+
+    def answer(self, routes):
+        address = urllib.parse.urlsplit(self.path)
+        self.query = {name: values[0] for name, values in urllib.parse.parse_qs(address.query).items()}
+        self.unread = self.command == "POST"
+        try:
+            try:
+                result = routes(address.path)
+            except Wrong:
+                raise
+            except Unusable as error:
+                raise Wrong(400, str(error)[:1].upper() + str(error)[1:]) from None
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                traceback.print_exc()
+                raise Wrong(400, f"That request can't be used ({type(error).__name__})") from None
+            except OSError:
+                traceback.print_exc()
+                raise Wrong(500, "Something went wrong on the server") from None
+            self.reply(*result if isinstance(result, tuple) else (result,))
+        except Wrong as error:
+            self.close_connection = self.close_connection or self.unread  # what wasn't read would look like the next request
+            self.reply({"error": error.args[1]}, status=error.args[0])
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+
+    def do_GET(self):
+        self.answer(self.get)
+
+    def do_POST(self):
+        self.answer(self.post)
+
+    def get(self, path):
+        app, query = self.app, self.query
+        if path == "/api/state":
+            return app.overview()
+        if path == "/api/title":
+            return app.title_page(int(query["id"]))
+        if path == "/api/preview":
+            part = (float(query["from"]), float(query["to"])) if "from" in query else None
+            return app.preview(int(query["candidate"]), query["path"], int(query.get("turn", 0)), part)
+        if path == "/api/checks":
+            return app.checks(int(query["candidate"]), query["path"])
+        if path == "/api/label":
+            return app.look(HERE, query["path"], int(query.get("turn", 0)))
+        if path == "/api/history":
+            return app.history(self.engine.history())
+        if path == "/api/links":
+            return {"link": f"{ADDRESS}/hook/{self.hook}"}
+        name = "index.html" if path == "/" else path[1:]
+        if name in os.listdir(PAGE):
+            with open(os.path.join(PAGE, name), "rb") as f:
+                return f.read(), TYPES[os.path.splitext(name)[1]]
+        raise Wrong(404, "There is nothing here")
+
+    def post(self, path):
+        app = self.app
+        if path.startswith("/hook/"):
+            if not hmac.compare_digest(path[6:].encode(), self.hook.encode()):
+                raise Wrong(403, "The key is wrong")
+            app.imported(HERE, json.loads(self.body(SMALL)))
+            return {}
+        if not self.headers.get("X-Scraper"):  # other websites can't send this, so they can't press buttons here
+            raise Wrong(403, "Only this app's own page can do that")
+        if path == "/api/drop":
+            app.drop(self.query["name"][:200], self.body(BIGGEST))
+            return {}
+        if path == "/api/upload":
+            title = int(self.query["title"])
+            app.upload(title, self.query["name"][:200], self.body(BIGGEST))
+            return {}
+        given = json.loads(self.body(SMALL) or b"{}")
+        if path == "/api/search":
+            app.search([int(i) for i in given["titles"]])
+        elif path == "/api/redo":
+            app.redo(int(given["title"]))
+        elif path == "/api/stop":
+            app.stop()
+        elif path == "/api/resume":
+            app.resume()
+        elif path == "/api/use":
+            return {"videos": app.use(int(given["candidate"]), str(given["path"]) if given.get("path") else None)}
+        elif path == "/api/assign":
+            app.assign(int(given["drop"]), int(given["title"]))
+        elif path == "/api/skip":
+            app.skip(int(given["title"]))
+        elif path == "/api/label":
+            app.send(HERE, "label", given["path"], answers={str(int(n)): str(a) for n, a in given["answers"].items()})
+        elif path == "/api/undo":
+            app.ask(HERE, "undo", str(given["path"]), label=int(given["label"]))
+        elif path == "/api/remove":
+            app.take_back(HERE, str(given["path"]), int(given["placed"]))
+        elif path == "/api/retry":
+            self.engine.retry(str(given["path"]))
+        elif path == "/api/ai":
+            try:
+                app.ai.connect(str(given["address"]), str(given["model"]), str(given["key"]))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            self.engine.sweep()
+            self.engine.try_now()
+            app.ai_changed()
+            return app.ai.about()
+        elif path == "/api/settings":
+            app.choose_options(given)
+        elif path == "/api/key":
+            app.jellyfin.set_key(str(given["key"]))
+            app.jellyfin_state = app.jellyfin.state()
+            return {"jellyfin": app.jellyfin_state}
+        elif path == "/api/pause":
+            app.pause(HERE, bool(given["on"]))
+        elif path == "/api/save":
+            app.save_missing(HERE)
+        elif path == "/api/scan":
+            app.send(HERE, "scan")
+        else:
+            raise Wrong(404, "There is nothing here")
+        return {}
+
+
+class Web(ThreadingHTTPServer):
+    daemon_threads, request_queue_size = True, 32
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            traceback.print_exc()
+
+
+def work(engine, app):
+    """Hand the engine's results to the app and new work to the engine, for ever."""
+    while True:
+        try:
+            question = engine.outgoing()
+            engine.incoming(app.agent(question))
+            time.sleep(0 if question["hold"] else 2)
+        except Exception:
+            traceback.print_exc()
+            time.sleep(30)
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # otherwise stopping the container takes ten seconds
+    if not os.access(CONFIG, os.W_OK):
+        sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
+    ai = AI(os.path.join(CONFIG, "ai.json"))
+    app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(), ai)
+    app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
+    Handler.app, Handler.hook = app, secret("hook.key")
+    engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
+    Handler.engine = engine
+    app.start()
+    engine.start()
+    threading.Thread(target=ai.start, daemon=True).start()
+    threading.Thread(target=work, args=(engine, app), daemon=True).start()
+    print(f"Subtitle Scraper is ready on port {PORT}", flush=True)
+    web.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
