@@ -3,6 +3,12 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
+## 1.1.0 — 2026-12-27
+
+- New setting `FLARESOLVERR`: when r3sub only lets browsers in, FlareSolverr opens that page once and the app goes
+  on with its cookies and browser name, still one request every 5 seconds. Without it, the app waits as before. A
+  request to take a break is always honoured.
+
 ## 1.0.0 — 2026-12-27
 
 First public release.

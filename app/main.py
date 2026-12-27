@@ -218,7 +218,7 @@ def main():
     if not os.access(CONFIG, os.W_OK):
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
-    app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(), ai)
+    app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai)
     app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)

@@ -1,10 +1,13 @@
 """Finds and downloads subtitles on r3sub.com: slowly, one request at a time, and openly as this app.
 
-A page that wants to see a human stops the search. This app never tries to get around such a check.
+A page that only lets browsers in stops the search, unless FlareSolverr is set up (FLARESOLVERR). Then that page is
+opened once by FlareSolverr's browser, and the app goes on with its cookies and browser name, still one request every
+5 seconds. A request to take a break (HTTP 429) is always honoured.
 """
 import html
 import http.client
 import http.cookiejar
+import json
 import re
 import threading
 import time
@@ -36,15 +39,25 @@ class Blocked(Exception):
         self.wait, self.search = wait, search
 
 
-def refusal(address, code=0, challenge=False, after=""):
+def refusal(address, code=0, challenge=False, after="", solver=""):
     """What the site means by an error page: only browsers may come in, a break, or a plain no."""
     page = {"/search.php": "search", "/show.php": "subtitle"}.get(address.split("?")[0], "download") + " pages"
     search = page == "search pages"
     if challenge:
-        return Blocked(f"r3sub only lets browsers open its {page} right now", search=search)
+        return Blocked(f"r3sub only lets browsers open its {page} right now" + (f", and FlareSolverr {solver}" if solver else ""), search=search)
     if code == 429:
         return Blocked(f"r3sub asks for a break on its {page}", min(24 * 3600, max(600, int(after))) if after.isdigit() else 3600, search)
     return Blocked(f"r3sub refuses its {page} right now (error {code})", search=search)
+
+
+class Challenge(Exception):
+    """The site wants to see a browser (Cloudflare). Only used inside R3sub."""
+
+
+def challenged(data):
+    """A Cloudflare check page instead of r3sub's own page or file."""
+    head = data[:30000].decode("utf-8", "ignore")
+    return bool(re.search(r"challenge-platform/h/|cf-turnstile|<title>\s*Just a moment", head)) and "movie__title" not in head and "commentForm" not in head
 
 
 class Unreachable(Exception):
@@ -123,16 +136,38 @@ def parse_show(page):
 
 
 class R3sub:
-    def __init__(self, pause=PAUSE):
+    def __init__(self, pause=PAUSE, solver=""):
+        """solver: address of FlareSolverr, for example http://flaresolverr:8191. Empty: never get past a browser check."""
         self.pause, self.last, self.lock, self.kept = pause, 0.0, threading.Lock(), {}
+        self.solver = solver.rstrip("/")
         self.forget()
 
     def forget(self):
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.jar, self.agent = http.cookiejar.CookieJar(), AGENT
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+
+    def wait_turn(self):
+        time.sleep(max(0.0, self.last + self.pause - time.monotonic()))
 
     def ask(self, address, fields=None, referer=None):
-        """One request. fields: send these as a form."""
-        headers, body = {"User-Agent": AGENT, "Accept-Language": "zh-TW,zh;q=0.9"}, None
+        """One request, or two if FlareSolverr first has to get past a browser check. fields: send these as a form."""
+        try:
+            return self.request(address, fields, referer)
+        except Challenge:
+            if not self.solver:
+                raise refusal(address, challenge=True) from None
+        # A form can't be sent through FlareSolverr, and a file can't come back through it: open the page the
+        # form is on instead. The cookies it gets are good for the whole site.
+        why = self.clear(address if fields is None else referer or "/")
+        if why:
+            raise refusal(address, challenge=True, solver=why)
+        try:
+            return self.request(address, fields, referer)
+        except Challenge:
+            raise refusal(address, challenge=True, solver="got past it, but r3sub still asks") from None
+
+    def request(self, address, fields, referer):
+        headers, body = {"User-Agent": self.agent, "Accept-Language": "zh-TW,zh;q=0.9"}, None
         if referer:
             headers["Referer"] = SITE + referer
         if fields is not None:
@@ -141,13 +176,15 @@ class R3sub:
             body = ("".join(parts) + f"--{line}--\r\n").encode()
             headers["Content-Type"] = f"multipart/form-data; boundary={line}"
         with self.lock:
-            time.sleep(max(0.0, self.last + self.pause - time.monotonic()))
+            self.wait_turn()
             try:
                 with self.opener.open(urllib.request.Request(SITE + address, body, headers), timeout=60) as answer:
                     data = answer.read(BIGGEST + 1)
             except urllib.error.HTTPError as error:
+                if error.code in (403, 503) and error.headers.get("cf-mitigated") == "challenge":
+                    raise Challenge from None
                 if error.code in (403, 429, 503):
-                    raise refusal(address, error.code, error.headers.get("cf-mitigated") == "challenge", error.headers.get("Retry-After") or "") from None
+                    raise refusal(address, error.code, after=error.headers.get("Retry-After") or "") from None
                 if error.code >= 500:
                     raise Unreachable("r3sub has a problem right now") from None
                 raise Failed(f"r3sub answered with error {error.code}") from None
@@ -157,13 +194,50 @@ class R3sub:
                 self.last = time.monotonic()
         if len(data) > BIGGEST:
             raise Failed("the download is far too big for a subtitle")
+        if challenged(data):
+            raise Challenge
         return data
 
+    def clear(self, address):
+        """Let FlareSolverr's browser open this page, then use its cookies and browser name. Returns why it failed, or ''."""
+        # https://github.com/FlareSolverr/FlareSolverr#requestget : only the cookies (and the browser name) are used
+        order = json.dumps({"cmd": "request.get", "url": SITE + address, "maxTimeout": 60000,
+                            "returnOnlyCookies": True, "disableMedia": True}).encode()
+        with self.lock:
+            self.wait_turn()  # FlareSolverr's visit counts as a request to r3sub too
+            try:
+                with urllib.request.urlopen(urllib.request.Request(self.solver + "/v1", order, {"Content-Type": "application/json"}),
+                                            timeout=90) as answer:
+                    reply = json.loads(answer.read())
+            except urllib.error.HTTPError as error:  # FlareSolverr answers 500 when it couldn't get past the check
+                try:
+                    reply = json.loads(error.read())
+                except ValueError:
+                    return f"answered with error {error.code}"
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                return f"can't be reached at {self.solver}: {getattr(error, 'reason', error)}"
+            finally:
+                self.last = time.monotonic()
+        solution = reply.get("solution") or {}
+        if reply.get("status") != "ok" or not solution.get("cookies"):
+            return f"couldn't get past it: {reply.get('message') or 'no cookies'}"
+        if solution.get("status", 200) == 429:
+            return "was asked for a break"
+        for c in solution["cookies"]:
+            domain = c.get("domain") or "r3sub.com"
+            if "r3sub" not in domain:
+                continue
+            self.jar.set_cookie(http.cookiejar.Cookie(
+                0, c["name"], c.get("value", ""), None, False, domain, True, domain.startswith("."), c.get("path") or "/", True,
+                bool(c.get("secure")), int(c["expires"]) if (c.get("expires") or -1) > 0 else None, False, None, None,
+                {"HttpOnly": None} if c.get("httpOnly") else {}))
+        # Cloudflare's cookie is only good together with the browser name that earned it
+        self.agent = solution.get("userAgent") or self.agent
+        print(f"r3sub: got past a browser check with FlareSolverr ({address.split('?')[0]})", flush=True)
+        return ""
+
     def page(self, address, fields=None, referer=None):
-        text = self.ask(address, fields, referer).decode("utf-8", "replace")
-        if re.search(r"challenge-platform/h/|cf-turnstile|<title>\s*Just a moment", text) and "movie__title" not in text and "commentForm" not in text:
-            raise refusal(address, challenge=True)
-        return text
+        return self.ask(address, fields, referer).decode("utf-8", "replace")
 
     def once(self, what, ask):
         """The answer from a moment ago if there is one, otherwise a new one."""
