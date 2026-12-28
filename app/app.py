@@ -1142,6 +1142,7 @@ class App:
             self.assign(ident, *sorted(found))
         elif not problem:
             self.add_task(0, "sort", str(ident))
+        return ident
 
     def assign(self, ident, *titles):
         """Compare a dropped file with these titles."""
@@ -1165,7 +1166,7 @@ class App:
                 if best and best["verdict"] == "fits":
                     return self.assign(ident, title.id)
 
-    def dropped(self):
+    def dropped(self, skipped=False):
         """What became of the files that were dropped in the last day, newest first: a row for each title."""
         rows = []
         for ident, name, folder, titles, problem in self.store.read(
@@ -1174,7 +1175,7 @@ class App:
             if json.loads(titles):
                 for title in filter(self.title, json.loads(titles)):
                     outcome = self.outcome(title, folder)
-                    if self.title(title).state != "skipped" or outcome["state"] == "added":  # the user is done with a skipped one
+                    if skipped or self.title(title).state != "skipped" or outcome["state"] == "added":  # the user is done with a skipped one
                         rows.append({**row, "title": title, **outcome})
             elif problem:
                 rows.append(row)
@@ -1183,6 +1184,35 @@ class App:
             else:
                 rows.append({**row, "text": "Couldn't tell which film this is", "state": "ask"})
         return rows
+
+    # --- for other programs ---------------------------------------------------------------------
+    def pending(self):
+        """The titles for which a person has to download something, with the links, best first."""
+        view, items = self.overview(), []
+        moving = {*view["progress"]["waiting"], *(run["title"] for run in view["progress"]["now"])}
+        for title in view["hand"]["titles"] + view["missing"]:
+            offers, hd = title.get("offers") or [], title.get("hd") or {}
+            if title["id"] in moving or title["state"] == "skipped" or not (offers or hd.get("links")):
+                continue
+            missing = sorted(short(v.path).rsplit(" ", 1)[-1] for v in self.wanted(title["id"])) if not title["film"] else []
+            season = self.title(title["id"]).season
+
+            def link(site, one, episode=""):
+                return {"site": site, "url": one["address"], "file": one["title"], "for": episode}
+            best = [link("r3sub", offers[0])] if offers else [link("SubHD", one, f"S{season:02}{one['label']}" if re.fullmatch(r"E\d+", one["label"]) else "") for one in hd["links"]]
+            others = [link("r3sub", one) for one in offers[1:]] + [link("SubHD", one) for one in (hd.get("links", []) if offers else []) + hd.get("more", [])]
+            other = title.get("other")
+            items.append({"id": title["id"], "name": title["name"], "film": title["film"], "version": title["version"], "missing": missing, "episodes": title["total"],
+                          "about": offers[0]["about"] if offers else hd.get("about", ""), "links": best, "others": others,
+                          "or_replace_video": {"release": [made["group"] for made in other["good"]], "sonarr": other["link"]} if other else None})
+        return {"server": self.name, "count": len(items), "items": sorted(items, key=lambda item: item["name"])}
+
+    def drop_result(self, ident):
+        """What became of one dropped file. done: nothing more happens to it by itself."""
+        rows = [row for row in self.dropped(True) if row["id"] == ident]
+        if not rows:
+            raise Unusable("that file isn't known, or it was dropped more than a day ago")
+        return {"done": all(row["state"] != "busy" for row in rows), "results": [{"title": row["title"], "name": row["name"], "state": row["state"], "text": row["text"]} for row in rows]}
 
     def outcome(self, ident, folder):
         """What became of a dropped file for one title, in words."""

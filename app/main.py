@@ -124,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
             return app.history(self.engine.history())
         if path == "/api/runs":
             return {"runs": app.runs(float(query.get("before", 0)))}
+        if path == "/api/pending":
+            return app.pending()
+        if path == "/api/drop":
+            return app.drop_result(int(query["id"]))
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
         if path == "/api/links":
@@ -144,8 +148,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.headers.get("X-Scraper"):  # other websites can't send this, so they can't press buttons here
             raise Wrong(403, "Only this app's own page can do that")
         if path == "/api/drop":
-            app.drop(self.query["name"][:200], self.body(BIGGEST))
-            return {}
+            return {"drop": app.drop(self.query["name"][:200], self.body(BIGGEST))}
         if path == "/api/upload":
             title = int(self.query["title"])
             app.upload(title, self.query["name"][:200], self.body(BIGGEST))

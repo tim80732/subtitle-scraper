@@ -62,6 +62,16 @@ If it doesn't answer, the app tries again every 15 minutes. Without an AI, the a
 
 Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told reliably, so a single Traditional track is simply labelled "Chinese (Traditional)".
 
+## For other programs
+
+An assistant on your network can see what is pending and hand in files. Like the page, this has no login.
+
+| Request | Answer |
+|---|---|
+| `GET /api/pending` | The titles that need a download by a person: missing episodes, links (best first), other links, and which release has Chinese inside |
+| `POST /api/drop?name=FILE` with the file as body and the header `X-Scraper: 1` | `{"drop": 12}`. srt, ass, sup, zip, rar or 7z |
+| `GET /api/drop?id=12` | `done`, and for each title a `state` (`busy`, `added`, `look`, `ask` or `problem`) with the reason in words |
+
 ## Limits
 
 - r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds, and the list of files on the pages of the best results, so that you aren't sent to a file from Hong Kong; its download pages are never opened, because the site asks programs to stay out of them. Zimuku asks programs to stay out altogether, so it is only linked. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.

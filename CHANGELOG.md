@@ -22,6 +22,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - Links to SubHD are only given after a look at the list of files, so they no longer lead to a file from Hong Kong.
 - When a download has several files for an episode and none fits, the one that comes nearest is shown.
 - When every line of a file has Chinese and English together, the English is left out too.
+- `/api/pending` lists the titles that need a download by a person, with their links, and `/api/drop` says what became of a file.
+  See "For other programs" in the README.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
 
 ## 1.2.0 — 2026-12-28
