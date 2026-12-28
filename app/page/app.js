@@ -5,7 +5,7 @@ const page = document.querySelector('#page'), lost = document.querySelector('#lo
 let shown = '', timer = 0, noteTimer = 0;
 const opened = new Set(), picked = {}, episodes = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
-let draft = null, solverDraft = null, jellyfinDraft = null;  // what was typed in the settings but not saved yet
+let draft = null, solverDraft = null, jellyfinDraft = null, sonarrDraft = null;  // what was typed in the settings but not saved yet
 
 // --- small helpers ----------------------------------------------------------------------------
 function el(tag, props, ...kids) {
@@ -75,6 +75,7 @@ const does = work => async event => {
 const views = {
   home: { load: () => call('api/state'), draw: drawProgress },
   lost: { load: () => call('api/state'), draw: drawLost },
+  skipped: { load: () => call('api/state'), draw: drawSkipped },
   choose: { load: id => call(id ? 'api/title?id=' + id : 'api/state'), draw: (data, id) => (id ? drawTitle(data) : drawAction(data)) },
   label: {
     load: path => call(`api/label?path=${encodeURIComponent(path)}&turn=${(labelled[path] = labelled[path] || { turn: 0, answers: {} }).turn}`),
@@ -83,7 +84,7 @@ const views = {
   history: { load: () => call('api/history'), draw: drawHistory },
   settings: {
     load: () => call('api/state'), draw: drawSettings,
-    matters: data => [data.options, data.jellyfin_about, data.ai, data.solver, data.counts.videos],
+    matters: data => [data.options, data.jellyfin_about, data.ai, data.solver, data.sonarr, data.counts.videos],
   },
 };
 
@@ -156,18 +157,24 @@ const rows = (list, empty) => el('div', { className: 'rows' }, list.length ? lis
 const titleLink = id => '#/choose/' + id;
 const goTo = (text, id) => button(text, () => { location.hash = titleLink(id); }, { key: text + id });
 const large = text => text && text[0].toUpperCase() + text.slice(1);
-const skip = title => button('Skip', does(async () => { await call('api/skip', { title }); return 'Skipped. You find it under Not found'; }), { key: 'skip' + title });
+const skip = title => button('Skip', does(async () => { await call('api/skip', { title }); return 'Skipped. You find it under Skipped'; }), { key: 'skip' + title });
 
 // Where every title belongs: waiting and in progress come from the app, everything else is for the user or was not found.
 function sorted(data) {
   const { progress } = data, moving = new Set([...progress.waiting, ...progress.now.map(run => run.title)]);
   const still = [...data.hand.titles, ...data.missing].filter(title => !moving.has(title.id)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const found = { choose: data.choose.filter(title => !moving.has(title.id)), unsure: [], offers: [], skipped: [], unsearched: [], lost: [] };
+  const found = { choose: data.choose.filter(title => !moving.has(title.id)), unsure: [], replace: [], get: [], refused: [], skipped: [], unsearched: [], lost: [] };
   for (const title of still) {
-    found[title.state === 'skipped' ? 'skipped' : title.undecided ? 'unsure' : title.offers && title.offers.length ? 'offers' : title.searched || title.note ? 'lost' : 'unsearched'].push(title);
+    const links = (title.offers || []).length > 0 || (title.hd.links || []).length > 0;
+    if (title.state === 'skipped') { found.skipped.push(title); continue; }
+    if (title.undecided) found.unsure.push(title);
+    if (title.other) found.replace.push(title);  // a title can be helped in several ways, and the user chooses one
+    if (links) found.get.push(title);
+    if (!title.undecided && !title.other && !links) found[title.refused ? 'refused' : title.searched || title.note ? 'lost' : 'unsearched'].push(title);
   }
   found.unsaved = data.library.reduce((sum, library) => sum + library.unsaved, 0);
-  found.action = found.choose.length + found.unsure.length + found.offers.length + data.labels.length + (found.unsaved ? 1 : 0);
+  const titles = new Set([...found.choose, ...found.unsure, ...found.replace, ...found.get, ...found.refused].map(title => title.id));
+  found.action = titles.size + data.labels.length + (found.unsaved ? 1 : 0);
   return found;
 }
 
@@ -205,13 +212,13 @@ function drawNow(data, found) {
   for (const [key, { run, until }] of holding) {
     if (until <= Date.now() || progress.now.some(one => one.title === run.title)) holding.delete(key);
     else {
-      cards.push(drawRun(run, { done: run.about, action: 'Moves to Need action', none: 'Moves to Not found' }[run.state], run.state === 'action' && goTo('Compare', run.title)));
+      cards.push(drawRun(run, { done: run.about, action: 'Moves to Need action', none: 'Moves to Not found' }[run.state], run.state === 'action' && button('Open', () => { location.hash = '#/choose'; }, { key: 'toaction' })));
     }
   }
   const reading = data.library.flatMap(library => library.now).find(job => job.worker === 'slow' && job.what === READING);
   for (const run of progress.now) {
     const acts = run.until ? (run.kind === 'review' ? goTo('Decide myself', run.title) : tryNow())
-      : [run.kind !== 'add' && skip(run.title), run.kind === 'online' && !progress.held && button('Pause', does(() => call('api/hold', { on: true })), { key: 'hold' })];
+      : [run.kind !== 'add' && skip(run.title), ['online', 'subhd'].includes(run.kind) && !progress.held && button('Pause', does(() => call('api/hold', { on: true })), { key: 'hold' })];
     cards.push(drawRun(run, run.why || run.about, acts, run.stage === 'timing' && reading && el('div', { className: 'track', key: 'slow' }, el('div'))));
   }
   const waiting = progress.waiting.length, card = (name, details, act) => cards.push(el('div', { className: 'card' }, el('div', { className: 'line' },
@@ -287,21 +294,49 @@ const offerLink = (offer, text, props) => site(text, offer.address, { key: offer
 
 // --- need action ------------------------------------------------------------------------------
 function drawAction(data) {
-  const found = sorted(data), { until, why } = data.hand, section = (name, content) => [el('h3', {}, name), content];
+  const found = sorted(data), { until, why } = data.hand, few = 8;
+  const section = (name, words, content) => [el('h3', {}, name), words && el('p', { className: 'sub intro' }, words), content];
+  const short = (key, list, draw) => el('div', { className: 'rows hand' }, (opened.has(key) ? list : list.slice(0, few)).map(draw), list.length > few && el('div', { className: 'line' },
+    button(opened.has(key) ? 'Show fewer' : `Show all ${list.length}`, () => { if (!opened.delete(key)) opened.add(key); refresh(true); }, { className: 'plain', key })));
   if (!found.action && !data.unread.length && !data.hand.dropped.length) return [el('h3', {}, 'Need action'), rows([], 'Nothing right now.')];
+  const both = new Set(found.replace.filter(title => found.get.includes(title)).map(title => title.id)), shut = until > 0 && found.get.some(title => (title.offers || []).length);
   return [
-    found.unsure.length > 0 && section("The AI couldn't decide", rows(found.unsure.map(title => row(title.name, titleLink(title.id), [title.version, title.undecided], goTo('Compare', title.id))))),
-    found.choose.length > 0 && section('Choose a subtitle', rows(found.choose.map(title => row(title.name, titleLink(title.id), [title.version, title.why],
+    found.replace.length > 0 && section('Replace the video', 'Other episodes of the same season have Traditional Chinese inside the video. Search for these episodes in Sonarr (Interactive Search) and take the release named here. The app saves the Chinese after the import.',
+      short('allreplace', found.replace, title => drawReplace(title, both.has(title.id)))),
+    found.get.length > 0 && section(found.replace.length ? 'Or get a subtitle' : 'Get a subtitle', 'Found on a site that only lets people download. Open the page, download, and drop the file below as it is.', [
+      shut && el('div', { className: 'line intro' }, el('div', { className: 'grow' }, sub(why, `Tries again by itself at ${when(until, true)}`)), tryNow()),
+      short('allget', found.get, drawGet)]),
+    (found.get.length > 0 || data.hand.dropped.length > 0) && drawDrop(data),
+    found.refused.length > 0 && section('Found, but nothing fits', 'Downloads were checked and refused. Look at them, or skip the title.',
+      short('allrefused', found.refused, title => row(title.name, titleLink(title.id), [title.version, title.note], goTo('Look', title.id), skip(title.id)))),
+    found.unsure.length > 0 && section("The AI couldn't decide", '', short('allunsure', found.unsure, title => row(title.name, titleLink(title.id), [title.version, title.undecided], goTo('Compare', title.id)))),
+    found.choose.length > 0 && section('Choose a subtitle', '', rows(found.choose.map(title => row(title.name, titleLink(title.id), [title.version, title.why],
       title.found ? tag(`${title.found} found`, 'warn') : tag('Nothing found yet'), goTo('Choose', title.id))))),
-    found.offers.length > 0 && section('Download these in your browser', [
-      el('div', { className: 'line intro' }, el('div', { className: 'grow' }, sub(until > 0 && [why, `Tries again by itself at ${when(until, true)}`]), sub('Open a page, download the subtitle, and drop the file below as it is')), until > 0 && tryNow()),
-      el('div', { className: 'rows hand' }, found.offers.map(drawByHand))]),
-    (found.offers.length > 0 || data.hand.dropped.length > 0) && drawDrop(data),
-    data.labels.length > 0 && section('Which Chinese is this?', rows(labelRows(data.labels))),
-    found.unsaved > 0 && section('Ready to be saved from the video', rows([row(amount(found.unsaved, 'video'), '', ['Has a built-in subtitle without a file next to it. New imports are done by themselves'],
+    data.labels.length > 0 && section('Which Chinese is this?', '', rows(labelRows(data.labels))),
+    found.unsaved > 0 && section('Ready to be saved from the video', '', rows([row(amount(found.unsaved, 'video'), '', ['Has a built-in subtitle without a file next to it. New imports are done by themselves'],
       button('Save them', does(async () => { await call('api/save', {}); return 'Added to the work list'; }), { key: 'save' }))])),
-    data.unread.length > 0 && section("Can't be read", rows(data.unread.map(video => row(video.name, '', [video.why])))),
+    data.unread.length > 0 && section("Can't be read", '', rows(data.unread.map(video => row(video.name, '', [video.why])))),
   ];
+}
+
+function drawReplace(title, both) {
+  const { other } = title, group = made => made.group || 'no group in the name', groups = other.good.flatMap((made, n) => [n > 0 && ' or ', el('b', {}, made.group)]);
+  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'replace' + title.id }, title.name),
+    sub(other.episodes, `you have ${other.now.map(group).join(' and ')}`, other.now[0].version),
+    el('div', { className: 'sub' }, 'Look for ', groups, both && ' · a subtitle is listed below too')),
+  other.link && site('Open in Sonarr', other.link, { className: 'button', key: 'sonarr' + title.id, 'aria-label': `Open ${title.name} in Sonarr` }), skip(title.id));
+}
+
+function drawGet(title) {
+  const r3 = title.offers || [], hd = title.hd.links || [], first = r3[0], more = [...r3.slice(1).map(offer => [offer, `r3sub, ${offer.about}`]), ...(first ? hd.map(link => [link, `SubHD, ${link.title}`]) : []),
+    ...(title.hd.more || []).map(link => [link, ['SubHD', link.label].filter(Boolean).join(', ')])], open = 'more' + title.id, many = !first && hd.length > 4;  // these get a line of their own
+  const go = (text, address, details) => site(text, address, { className: 'button', key: address, title: details, 'aria-label': `${text}: ${title.name}` });
+  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'get' + title.id }, title.name),
+    sub(!title.film && (first || !/^\d+ of/.test(title.hd.about)) && `${amount(title.count, 'episode')} without Chinese`, first ? first.about : title.hd.about),
+    many && el('div', { className: 'buttons' }, hd.map(link => go(link.label, link.address, link.title))),
+    more.length > 0 && el('details', { open: opened.has(open), ontoggle: event => { if (event.target.open) opened.add(open); else opened.delete(open); } }, el('summary', { key: open }, amount(more.length, 'other')),
+      more.map(([offer, text]) => el('div', { className: 'sub' }, site(text, offer.address, { key: 'm' + offer.address }), ' ', offer.title !== text && offer.title)))),
+  first ? go('Open on r3sub', first.address, first.title) : !many && hd.map(link => go(link.label, link.address, link.title)));
 }
 
 function drawDrop(data) {
@@ -310,35 +345,31 @@ function drawDrop(data) {
     dropped.length > 0 && [el('h3', {}, 'Just dropped'), el('div', { className: 'rows' }, dropped.map(one => drawDropped(one, data)))]];
 }
 
-// --- not found --------------------------------------------------------------------------------
+// --- not found, and skipped -------------------------------------------------------------------
+const place = title => [title.version, !title.film && `${title.count} of ${amount(title.total, 'episode')}`];
+const searchFor = titles => call('api/search', { titles: titles.map(title => title.id) });
+const again = (title, text) => button(text, does(async () => { await searchFor([title]); return 'It is searched next'; }), { key: 'search' + title.id });
+const large2 = { className: 'button' };
+
 function drawLost(data) {
-  const { lost, skipped, unsearched } = sorted(data), start = titles => call('api/search', { titles: titles.map(title => title.id) });
-  const again = (title, text) => data.options.r3sub && button(text, does(async () => { await start([title]); return 'It is searched next'; }), { key: 'search' + title.id });
-  const line = (title, text, ...more) => row(title.name, titleLink(title.id), [title.version, !title.film && `${title.count} of ${amount(title.total, 'episode')}`, ...more], again(title, text));
+  const { lost, unsearched } = sorted(data), { r3sub, subhd } = data.options;
   return [
-    lost.length > 0 && [el('h3', {}, 'Searched, but nothing fits yet'), el('div', { className: 'rows' }, lost.map(title => {
-      const node = line(title, 'Search again', title.note, title.again > 0 && `next try ${when(title.again)}`);
-      node.firstChild.append(el('div', { className: 'sub' }, 'Also search ', search('SubHD', title), ', ', search('Zimuku', title)));
-      return node;
-    })), el('p', { className: 'sub', style: 'margin:12px 0' }, 'Found one there? Drop the file here as it is.'), drawDrop(data)],
-    unsearched.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Not searched yet'), data.options.r3sub && unsearched.length > 1 && button(`Search all ${unsearched.length}`, does(async () => {
-      await start(unsearched);
+    lost.length > 0 && [el('h3', {}, `Nothing on r3sub${subhd ? ' or SubHD' : ''}`), el('div', { className: 'rows' }, lost.map(title => row(title.name, titleLink(title.id),
+      [...place(title), !(title.hd || {}).at && subhd && 'SubHD not searched yet', title.again > 0 && `next try ${when(title.again)}`], !subhd && search('SubHD', title, large2), search('Zimuku', title, large2), r3sub && again(title, 'Search again'), skip(title.id)))),
+    drawDrop(data)],
+    unsearched.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Not searched yet'), r3sub && unsearched.length > 1 && button(`Search all ${unsearched.length}`, does(async () => {
+      await searchFor(unsearched);
       return 'Searching. You can follow it under Progress';
-    }), { key: 'all' })), rows(unsearched.map(title => line(title, 'Search')))],
-    skipped.length > 0 && [el('h3', {}, 'Skipped by you'), rows(skipped.map(title => line(title, 'Search')))],
-    !lost.length && !unsearched.length && !skipped.length && [el('h3', {}, 'Not found'), rows([], 'Nothing here. Every title has Chinese, waits, or needs your action.')],
+    }), { key: 'all' })), rows(unsearched.map(title => row(title.name, titleLink(title.id), place(title), r3sub && again(title, 'Search'), skip(title.id))))],
+    !lost.length && !unsearched.length && [el('h3', {}, 'Not found'), rows([], 'Nothing here.')],
   ];
 }
 
-function drawByHand(title) {
-  const [best, ...more] = title.offers, open = 'offers' + title.id;
-  return el('div', { className: 'line wrap' },
-    el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'hand' + title.id }, title.name),
-      sub(title.version, !title.film && `${title.count} of ${amount(title.total, 'episode')}`),
-      el('div', { className: 'sub' }, 'Also search ', search('SubHD', title), ', ', search('Zimuku', title)),
-      more.length > 0 && el('details', { open: opened.has(open), ontoggle: event => { if (event.target.open) opened.add(open); else opened.delete(open); } },
-        el('summary', { key: open }, `${amount(more.length, 'other')} on r3sub`), more.map(offer => el('div', { className: 'sub' }, offerLink(offer, offer.about), ' ', offer.title)))),
-    el('div', { className: 'sub' }, best.about), offerLink(best, 'Open on r3sub', { className: 'button', 'aria-label': `Open ${title.name} on r3sub` }));
+function drawSkipped(data) {
+  const { skipped } = sorted(data);
+  return [el('h3', {}, 'Skipped by you'), rows(skipped.map(title => row(title.name, titleLink(title.id), place(title), search('SubHD', title, large2), search('Zimuku', title, large2), data.options.r3sub && again(title, 'Search'))),
+    'Nothing here. Titles you skip are not searched or counted any more.'),
+  skipped.length > 0 && [drawDrop(data), el('p', { className: 'sub', style: 'margin-top:10px' }, 'A file you drop is used for a skipped title too. Search takes the title off this list.')]];
 }
 
 function drawDropped(one, data) {
@@ -540,6 +571,7 @@ function drawUpload(title) {
     refresh(true);
   };
   return [el('h3', {}, 'Found one yourself?'), dropBox('Drop a subtitle here, or click to choose one', 'srt, ass, sup, zip, rar or 7z', send),
+    (title.hd.links || []).length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, `On SubHD (${title.hd.about}): `, title.hd.links.map((link, n) => [n > 0 && ', ', site(link.label, link.address, { key: link.address, title: link.title })])),
     title.offers.length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, 'Your browser can download these from r3sub: ',
       title.offers.map((offer, n) => [n > 0 && ', ', offerLink(offer, offer.about)])),
     el('p', { className: 'sub', style: 'margin-top:16px' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title))];
@@ -662,7 +694,7 @@ function drawSettings(data) {
     el('h3', {}, 'New downloads'),
     el('div', { className: 'rows' },
       setting('Save built-in subtitles after each import', [], check('save_new', options.save_new, on => ({ save_new: on }))),
-      setting('Search online when Chinese is missing', ['Again after 1, 3, 7 and 14 days if nothing was found'], check('search_new', options.search_new, on => ({ search_new: on }))),
+      setting('Search online when Chinese is missing', ['New imports again after 1, 3, 7 and 14 days, and everything that is still missing once a month. Not what you skipped'], check('search_new', options.search_new, on => ({ search_new: on }))),
       setting('When something is found', [data.ai.state === 'off' && options.approve === 'ai' && 'No AI is connected yet, so the app asks you'],
         select('approve', options.approve, [['ai', 'Let the AI decide'], ['timing', 'Use it if timing matches'], ['me', 'Ask me first']], value => ({ approve: value }))),
       setting('Preferred type', [], select('prefer', options.prefer, [['sup', 'PGS, then SRT'], ['srt', 'SRT, then PGS']], value => ({ prefer: value })))),
@@ -670,7 +702,8 @@ function drawSettings(data) {
     el('div', { className: 'rows' },
       setting('r3sub', ['Searched by the app, one page every 5 seconds. When r3sub only lets browsers download, you get a direct link to the best match'], check('r3sub', options.r3sub, on => ({ r3sub: on }))),
       drawSolver(data.solver),
-      row('SubHD and Zimuku', '', ['Both only let browsers in, so you search and download there. The app does the rest with the file'], tag('By hand'))),
+      setting('SubHD', ['Searched when r3sub has nothing good. The site only lets people download, so you get a link to the best match, and the app does the rest with the file'], check('subhd', options.subhd, on => ({ subhd: on }))),
+      row('Zimuku', '', ["Doesn't let apps in at all, so you search and download there. The app does the rest with the file"], tag('By hand'))),
     el('h3', {}, 'AI'), drawAI(data.ai),
     el('h3', {}, 'Track labels'),
     el('div', { className: 'rows' }, setting('Fix unclear Chinese labels in the video',
@@ -680,7 +713,7 @@ function drawSettings(data) {
     el('h3', {}, 'Jellyfin'),
     drawJellyfin(data.jellyfin_about, data.counts.videos),
     el('h3', {}, 'Radarr and Sonarr'),
-    el('div', { className: 'rows' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, 'Tells the app about a new video right away',
+    el('div', { className: 'rows' }, drawSonarr(data.sonarr), el('div', { className: 'line' }, el('div', { className: 'grow' }, 'Tells the app about a new video right away',
       sub('Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))),
   ];
 }
@@ -709,6 +742,20 @@ function drawJellyfin(jellyfin, videos) {
         jellyfinDraft = null;
         return state !== 'connected' ? `Saved, but: ${(states[state] || [state])[0].toLowerCase()}` : found ? 'Jellyfin is connected, and your videos were found' : 'Jellyfin is connected, but your videos were not found there';
       }), { key: 'savejellyfin' })));
+}
+
+function drawSonarr(sonarr) {
+  const states = { connected: ['Connected', 'ok'], 'no key': sonarr.address ? ['Without a key', 'warn'] : ['Not used', ''], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] };
+  const now = { address: sonarr.address, key: '', ...sonarrDraft };
+  const field = (name, label, placeholder) => el('input', { type: name === 'key' ? 'password' : 'text', value: now[name], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
+    key: 'sonarr' + name, oninput: event => { sonarrDraft = { ...sonarrDraft, [name]: event.target.value }; } });
+  return el('div', { className: 'line' }, el('div', { className: 'grow' }, 'Open in Sonarr',
+    sub('For the button at episodes that another release has Chinese for. The key is under Settings, General in Sonarr. It is only used to find the page of a show; without it, the button opens Sonarr itself. Nothing is downloaded or changed by the app'),
+    el('div', { className: 'field' }, field('address', 'Address of Sonarr', 'http://…:8989'), field('key', 'Sonarr API key', sonarr.key ? 'Key: saved' : 'API key'), button('Save and test', does(async () => {
+      const { state, shows } = await call('api/sonarr', { address: sonarr.address, key: '', ...sonarrDraft });
+      sonarrDraft = null;
+      return state === 'connected' ? `Sonarr is connected, with ${amount(shows, 'show')}` : state === 'no key' ? 'Saved' : `Saved, but: ${(states[state] || [state])[0].toLowerCase()}`;
+    }), { key: 'savesonarr' }))), tag(...(states[sonarr.state] || [sonarr.state, 'bad'])));
 }
 
 function drawSolver(solver) {

@@ -222,7 +222,7 @@ class Engine:
         if new != old:
             self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?)", relative, *new)
         return {"path": relative, "stamp": stamp, "zh": have["zh"], "en": have["en"], "problem": problem, "unsaved": unsaved,
-                "ask": self.question(relative, tracks, known, have["zh"])}
+                "inside": any(kind == "zh" for _, kind in inside), "ask": self.question(relative, tracks, known, have["zh"])}
 
     def tracks_of(self, relative):
         """(tracks, what is known about them) as update() stored them."""

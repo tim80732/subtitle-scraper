@@ -13,7 +13,7 @@ import tempfile
 import zipfile
 
 from r3sub import numeral
-from subs import decode, parse, picture, sup_sets
+from subs import decode, parse, picture, sup_sets, write_srt
 from timing import after_pause, compare
 from tracks import MAINLAND, script_of
 
@@ -70,6 +70,11 @@ def worth_downloading(names, wanted, season):
 
 
 # --- opening ------------------------------------------------------------------------------------
+def first_chinese(name):
+    """For sorting: a pack may hold a season in fifty languages, and only MOST files are read."""
+    return {"zh": 0, "": 1}.get(language_of(name), 2)
+
+
 def unpack(raw, folder, name=""):
     """Save the subtitles in raw (an archive or a single file) in folder. Returns [{name, kind, file}]."""
     os.makedirs(folder, exist_ok=True)
@@ -122,14 +127,8 @@ def open_zip(raw, out):
     import io
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as box:
-            inside, files, total = [i for i in box.infolist() if not i.is_dir()][:MOST], [], 0
-            for number, item in enumerate(inside):
-                name = item.filename
-                if not item.flag_bits & 0x800:  # not marked as Unicode
-                    try:
-                        name = readable(name.encode("cp437"))
-                    except UnicodeEncodeError:
-                        pass
+            files, total = [], 0
+            for number, (name, item) in enumerate(sorted(((named(i), i) for i in box.infolist() if not i.is_dir()), key=lambda one: first_chinese(one[0]))[:MOST]):
                 with box.open(item) as f:
                     data = f.read(BIGGEST + 1)
                 total += len(data)
@@ -146,6 +145,16 @@ def open_zip(raw, out):
         return None
     except (zipfile.BadZipFile, NotImplementedError, OSError, EOFError, ValueError):
         return None
+
+
+def named(item):
+    """The name of a file in a zip."""
+    if item.flag_bits & 0x800:  # marked as Unicode
+        return item.filename
+    try:
+        return readable(item.filename.encode("cp437"))
+    except UnicodeEncodeError:
+        return item.filename
 
 
 def readable(name):
@@ -178,7 +187,7 @@ def open_archive(raw, work, out):
     if not files:
         why = result.stderr.decode("utf-8", "replace").lower()
         raise Unusable("the archive needs a password" if "passphrase" in why or "encrypt" in why else "the archive can't be opened")
-    return files[:MOST]
+    return sorted(files, key=lambda one: first_chinese(one[0]))[:MOST]
 
 
 # --- choosing -----------------------------------------------------------------------------------
@@ -192,18 +201,35 @@ def with_traditional(folder, files, labelled):
     found = []
     for item in files:
         try:
+            item, both = without_english(folder, item)
             remarks = notes_on(folder, item, labelled)
         except (ValueError, IndexError):  # a damaged file
             continue
         if remarks is not None:
-            found.append({**item, "remarks": remarks})
+            found.append({**item, "remarks": remarks + both})
     return found
+
+
+def without_english(folder, item):
+    """Some files hold every line twice, once in Chinese and once in English, each with its own time. Returns the file with only the Chinese, and remarks."""
+    if item["kind"] != "srt":
+        return item, []
+    lines = parse(load(folder, item), "srt")
+    english = [bool(re.search(r"[A-Za-z]{2}", text)) and not re.search(r"[\u4e00-\u9fff]", text) for _, _, text in lines]
+    if sum(english) <= len(lines) * 0.25 or all(english):
+        return item, []
+    name = os.path.splitext(item["file"])[0] + "-chinese.srt"
+    with open(os.path.join(folder, name), "wb") as f:
+        f.write(write_srt([line for line, other in zip(lines, english) if not other]))
+    return {**item, "file": name}, ["its English lines are left out"]
 
 
 def notes_on(folder, item, labelled):
     """Remarks about the words in a file, or None if it isn't Traditional Chinese. labelled: the site says that it is."""
+    named = language_of(item["name"])
+    if named == "cantonese":  # ordinary written Chinese from Hong Kong can't be told by its words
+        return None
     if item["kind"] == "sup":
-        named = language_of(item["name"])
         if named in ("simplified", "cantonese", "other"):
             return None
         return [] if named == "zh" or labelled else ["language not confirmed, check the preview"]

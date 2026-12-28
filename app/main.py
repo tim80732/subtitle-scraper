@@ -17,6 +17,8 @@ from downloads import BIGGEST, Unusable
 from engine import Engine
 from jellyfin import Jellyfin
 from r3sub import R3sub
+from sonarr import Sonarr
+from subhd import SubHD
 
 CONFIG, MEDIA = os.environ.get("CONFIG", "/config"), os.environ.get("MEDIA", "/media")
 SERVER, ADDRESS = os.environ.get("SERVER", ""), os.environ.get("ADDRESS", "").rstrip("/")
@@ -178,6 +180,12 @@ class Handler(BaseHTTPRequestHandler):
             self.engine.try_now()
             app.ai_changed()
             return app.ai.about()
+        elif path == "/api/sonarr":
+            try:
+                app.use_sonarr(str(given["address"]), str(given.get("key", "")))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.sonarr.about()
         elif path == "/api/solver":
             try:
                 app.use_solver(str(given["address"]))
@@ -229,7 +237,9 @@ def main():
     if not os.access(CONFIG, os.W_OK):
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
-    app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai)
+    app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai,
+              Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD())
+    app.sonarr.address = app.store.setting("sonarr", "")
     saved = app.store.setting("jellyfin")
     if saved is not None:
         app.jellyfin.address, app.jellyfin.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}

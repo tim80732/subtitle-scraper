@@ -6,16 +6,26 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 ## 1.2.0 — 2026-12-28
 
 - Every title without good Chinese that was never searched for is now searched once by itself, also those that were in
-  the library before the app. Off together with "Search online when Chinese is missing" in Settings.
+  the library before the app, and once a month while it is still missing. Off together with "Search online when Chinese is missing" in Settings.
 - **Progress** replaces Overview: how many titles wait, are in progress, need action or are completed, and a bar with the
   stages of each title (Search, Download, Timing, AI check, Completed). Completed titles keep their bar, with the time of
   every stage. Titles from before this version only have the time they were completed.
-- **Need action** replaces Choose. Titles the AI isn't sure about are listed there too. **Not found** has what was searched
-  without a result, and what you skipped.
+- **Need action** replaces Choose, with everything that something was found for or that only you can decide, also titles the
+  AI isn't sure about. **Not found** has what no site has, and **Skipped** what you left alone; both can still be searched, and
+  take files.
+- **SubHD** is searched when r3sub has nothing good, and you get a direct link to the best match, or one for each episode.
+  Its download pages are left to you, as the site asks. Can be switched off in Settings.
+- **Replace the video**: when nothing is found for some episodes, but others of the same season have Traditional
+  Chinese inside, Need action shows which release to look for, with a button that opens the show in Sonarr. The app itself
+  never downloads a video.
 - **Pause** replaces Stop: every title keeps its place. New imports and what you ask for yourself are still searched.
 - FlareSolverr and Jellyfin can be set, tested and changed on the Settings page. The app finds out by itself how Jellyfin sees
   the media folder, and shows how many videos it found there. `FLARESOLVERR`, `JELLYFIN` and `JELLYFIN_MEDIA` still work as
   first values.
+- A file with every line in Chinese and in English, as separate lines, is used without the English ones. Files that are marked
+  as Hong Kong or Cantonese are never used, also when their words look the same.
+- Season packs with more than 400 files, for example in fifty languages, are no longer cut off before the Chinese ones.
+- For a video without a built-in subtitle, the AI has nothing to compare with. If it has doubts then, you decide.
 - Skipping the title that is being searched no longer empties the rest of the list.
 
 ## 1.1.0 — 2026-12-27

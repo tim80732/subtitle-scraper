@@ -149,6 +149,7 @@ class AI:
         """The JSON that the AI answers with, or {} if it answers something else."""
         if time.monotonic() < self.rested:
             raise NoAnswer(self.state)
+        given = self.given  # another address may be saved while this one is still being asked
         body, answer = {"model": self.given["model"], "messages": [{"role": "user", "content": content}]}, None
         with self.busy:
             try:
@@ -162,16 +163,18 @@ class AI:
                     answer, self.simple = self.request("/chat/completions", body), True
                 words = answer["choices"][0]["message"]["content"] or ""
             except urllib.error.HTTPError as error:
-                raise self.gone(WORDS.get(error.code, "can't read pictures" if error.code in (400, 413, 415, 422) else f"error {error.code}")) from None
+                raise self.gone(WORDS.get(error.code, "can't read pictures" if error.code in (400, 413, 415, 422) else f"error {error.code}"), given) from None
             except OSError:
-                raise self.gone("not reachable") from None
+                raise self.gone("not reachable", given) from None
             except (ValueError, KeyError, IndexError, TypeError):
-                raise self.gone("gives an answer that can't be used") from None
-        self.state = "connected"
+                raise self.gone("gives an answer that can't be used", given) from None
+        if given is self.given:
+            self.state = "connected"
         return self.understand(words)
 
-    def gone(self, why):
-        self.state, self.rested = why, time.monotonic() + REST
+    def gone(self, why, given):
+        if given is self.given:
+            self.state, self.rested = why, time.monotonic() + REST
         return NoAnswer(why)
 
     @staticmethod
@@ -227,8 +230,8 @@ def agrees(answers, pictures, alone):
             return False, {"simplified": "it is Simplified Chinese", "cantonese": "it is written in Cantonese", "other": "it isn't Chinese"}[kind]
         if kind == "unsure":
             return None, "it isn't sure that this is Traditional Chinese"
-    if alone:  # hardly any line names something, so only a clear no counts
-        return (True, "nothing speaks against it") if yes + marks.count("unsure") >= 5 and no <= 1 else (None if no <= 1 else False, "the lines seem to be from something else")
+    if alone:  # hardly any line names something, and there is nothing to compare with, so a no is only a doubt
+        return (True, "nothing speaks against it") if yes + marks.count("unsure") >= 5 and no <= 1 else (None, "the lines may be from something else")
     if yes >= 5 and yes >= 3 * no:
         return True, f"{yes} of {yes + no} lines say the same as the built-in subtitle"
     if no >= 4 and no > yes:
