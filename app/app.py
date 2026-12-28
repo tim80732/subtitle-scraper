@@ -36,7 +36,7 @@ GONE = 120                  # seconds without a word after which a server counts
 SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Apple TV", "NF": "Netflix", "HULU": "Hulu", "PCOK": "Peacock", "PMTP": "Paramount+",
             "MAX": "HBO Max", "HMAX": "HBO Max", "HBO": "HBO", "IT": "iTunes", "MA": "Movies Anywhere", "CR": "Crunchyroll", "STAN": "Stan", "CRAV": "Crave",
             "BCORE": "Bravia Core", "IP": "BBC iPlayer", "FRIDAY": "friDay", "LINETV": "LINE TV"}
-KINDS = {"sup": "PGS", "srt": "SRT", "ass": "ASS", "ssa": "SSA"}
+KINDS = {"sup": "PGS", "srt": "SRT", "ass": "SRT", "ssa": "SRT"}  # as they are saved
 BY_HAND = "r3sub only lets browsers download right now"
 STAGES = ("search", "download", "timing", "ai", "done")  # what a title goes through, as the page shows it
 # how a video's file name shows where it came from, and the matching label on r3sub
@@ -1272,7 +1272,7 @@ class App:
                 moved = (", timing corrected" if self.shift_words([result]) else "") + ("" if self.usable(result) else ", used anyway") + (
                     ", checked by the AI" if (result.get("review") or {}).get("ok") else "")
                 self.note(ident, path, used=True)
-                command = self.send(title.server, "add", path, file=digest, sha256=digest, type=result["kind"],
+                command = self.send(title.server, "add", path, file=digest, sha256=digest, type="sup" if result["kind"] == "sup" else "srt",
                                     replace=wanted[path].zh == "file", about={"from": about["heading"] + moved})
                 self.adding[command] = title.id
             # after one episode of a season, the others can still be chosen

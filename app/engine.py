@@ -323,7 +323,10 @@ class Engine:
                                         "unlabelled": classify(track["language"], track["title"]) == "check"})
                 best = pick(options)
                 if best and best["cues"] * 4 >= most:
-                    self.place(relative, label, best["kind"], best["raw"])
+                    raw, kind = best["raw"], best["kind"]
+                    if kind != "srt":  # many players can't draw ASS
+                        raw, kind = write_srt(parse(raw, kind)), "srt"
+                    self.place(relative, label, kind, raw)
                     saved.append(language)
         with self.row:
             _, known = self.tracks_of(relative)

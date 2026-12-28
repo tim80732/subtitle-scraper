@@ -10,7 +10,10 @@ TIME = re.compile(r"(\d+):(\d\d?):(\d\d?)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d?):(\d
 ASS_TIME = re.compile(r"^(\d+):(\d\d?):(\d\d?)[.:](\d{1,3})$")
 COMMON = set("的一是我不了在你有他這这人們们來来就說说到要那也會会個个好嗎吗什麼么沒没")
 # lines that advertise a website or the uploader instead of translating the film
-ADVERT = re.compile(r"www\.|https?://|gamedisc|字幕網|字幕网|字幕組|字幕组|R3字幕|\bR3sub\b|[—-]\s*R3\s*$|(QQ|微信|加群)", re.I)
+ADVERT = re.compile(r"www\.|https?://|gamedisc|字幕網|字幕网|字幕組|字幕组|字幕製作|字幕制作|轉載|转载|學習交流|学习交流|\bSubHD\b|R3字幕|\bR3sub\b|[—-]\s*R3\s*$|(QQ|微信|加群)", re.I)
+
+# who translated or timed it, as a line of its own
+CREDIT = re.compile(r"[\W_]*(?:中文)?(?:字幕)?\s*(?:翻譯|翻译|譯者|译者|聽譯|听译|校對|校对|校訂|校订|時間軸|时间轴|調軸|调轴|製作|制作|後期|后期|特效|整理)\s*[:：★☆@＠]\s*[^。！？!?…]{1,30}")
 
 
 # --- text ---------------------------------------------------------------------------------------
@@ -77,22 +80,14 @@ def ass_rows(text):
 def parse_ass(text):
     lines = []
     for _, order, fields, start, end in ass_rows(text.replace("\r", "")):
-        words = re.sub(r"\{[^}]*\}", "", fields[order.index("text")]).replace("\\N", "\n").replace("\\n", "\n").strip()
+        words = fields[order.index("text")]
+        if re.search(r"\{[^}]*\\p[1-9]", words):  # a drawing, whose text is a list of points
+            continue
+        words = re.sub(r"\{[^}]*\}", "", words).replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        words = "\n".join(part.strip() for part in words.split("\n") if part.strip())
         if words:
             lines.append((start, end, words))
-    return sorted(lines, key=lambda line: line[0])
-
-
-def retime_ass(text, change):
-    rows = text.replace("\r", "").split("\n")
-
-    def clock(when):
-        cs = max(0, round(when * 100))
-        return f"{cs // 360000}:{cs // 6000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"
-    for row, order, fields, start, end in list(ass_rows("\n".join(rows))):
-        fields[order.index("start")], fields[order.index("end")] = clock(change(start)), clock(change(end))
-        rows[row] = "Dialogue:" + ",".join(fields)
-    return "\n".join(rows).encode()
+    return sorted(dict.fromkeys(lines), key=lambda line: line[0])  # an effect may be the same line several times
 
 
 # --- picture subtitles --------------------------------------------------------------------------
@@ -240,17 +235,27 @@ def parse(raw, kind):
 
 
 def rewrite(raw, kind, change):
-    """The same subtitle with every time passed through change(), as clean UTF-8 without website adverts."""
+    """The same subtitle with every time passed through change(), without adverts and marks of whoever made it. Text always becomes SRT, because
+    many players can't draw ASS, and a server then has to convert the whole video."""
     if kind == "sup":
         return from_zero(retime_sup(raw, change))
-    text = decode(raw)
-    if kind in ("ass", "ssa"):
-        return retime_ass(text, change)
-    lines = parse_srt(text)
-    return write_srt([(change(a), change(b), t) for a, b, t in lines if not is_advert(t, a, lines)])
+    lines = parse(raw, kind)
+    marks = marked(lines)
+    return write_srt([(change(a), change(b), t) for i, (a, b, t) in enumerate(lines) if i not in marks])
+
+
+def marked(lines):
+    """The numbers of the lines that advertise a website or name whoever made the file, also when they are typed letter by letter."""
+    found = {i for i, (start, _, words) in enumerate(lines) if is_advert(words, start, lines)}
+    for i in sorted(found):
+        while i > 0 and lines[i - 1][2] != lines[i][2] and lines[i][2].startswith(lines[i - 1][2]) and lines[i][0] - lines[i - 1][0] < 2:
+            i -= 1
+            found.add(i)
+    return found
 
 
 def is_advert(words, start, lines):
     """Only near the start or the end, so a website named in the film itself stays."""
     near = start < 120 or start > lines[-1][0] - 180
-    return near and bool(ADVERT.search(words or ""))
+    # after the last line, the name of the translator disturbs nobody and may stay
+    return near and bool(ADVERT.search(words or "") or start < 120 and CREDIT.fullmatch((words or "").strip()))

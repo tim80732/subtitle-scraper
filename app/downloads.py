@@ -211,17 +211,22 @@ def with_traditional(folder, files, labelled):
 
 
 def without_english(folder, item):
-    """Some files hold every line twice, once in Chinese and once in English, each with its own time. Returns the file with only the Chinese, and remarks."""
-    if item["kind"] != "srt":
+    """Some files hold every line in Chinese and in English, together or each with its own time. Returns the file with only the Chinese, and remarks."""
+    if item["kind"] == "sup":
         return item, []
-    lines = parse(load(folder, item), "srt")
-    english = [bool(re.search(r"[A-Za-z]{2}", text)) and not re.search(r"[\u4e00-\u9fff]", text) for _, _, text in lines]
-    if sum(english) <= len(lines) * 0.25 or all(english):
+    lines, chinese, latin = parse(load(folder, item), item["kind"]), re.compile(r"[\u4e00-\u9fff]"), re.compile(r"[A-Za-z]{2}")
+
+    def other(text):
+        return bool(latin.search(text)) and not chinese.search(text)
+    english = sum(other(text) for _, _, text in lines)
+    both = sum(bool(chinese.search(text)) and any(map(other, text.split("\n"))) for _, _, text in lines)
+    if english == len(lines) or english <= len(lines) * 0.25 and both <= len(lines) * 0.4:
         return item, []
+    left = [(a, b, "\n".join(part for part in text.split("\n") if not other(part))) for a, b, text in lines]
     name = os.path.splitext(item["file"])[0] + "-chinese.srt"
     with open(os.path.join(folder, name), "wb") as f:
-        f.write(write_srt([line for line, other in zip(lines, english) if not other]))
-    return {**item, "file": name}, ["its English lines are left out"]
+        f.write(write_srt([line for line in left if line[2]]))
+    return {**item, "file": name, "kind": "srt"}, ["its English lines are left out"]
 
 
 def notes_on(folder, item, labelled):

@@ -15,6 +15,8 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 
 A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
 
+Text subtitles are always saved as SRT, because many players can't draw ASS. Adverts and marks of whoever made a file are left out.
+
 A subtitle that gets replaced is first copied to `backups` in the config folder.
 
 ## Install

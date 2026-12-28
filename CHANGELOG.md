@@ -8,6 +8,11 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
 - Every episode of a season pack has its own line with its own result, Look and Use. The button for several episodes only
   takes those whose timing clearly fits; before, it took unclear ones as well.
+- ASS and SSA subtitles are saved as SRT, also those from inside a video. Many players can't draw ASS, and Plex then has to
+  convert the whole video.
+- Marks of whoever made a file are left out at the start, and adverts at the start and the end, also when they are typed letter
+  by letter. The translator's name after the last line stays.
+- When every line of a file has Chinese and English together, the English is left out too.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
 
 ## 1.2.0 — 2026-12-28
