@@ -651,11 +651,9 @@ class App:
             return ""
         paths = {v.path for v in self.wanted(title)} if paths is None else paths
         rows = [json.loads(row) for row, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)] if rows is None else rows
-        for path, result, others in ((*item, results.values()) for results in rows for item in results.items()):
+        # each episode by itself: one file of a pack may be wrong or right whatever the others are, and so may the release of one video
+        for path, result in (item for results in rows for item in results.items()):
             review = result.get("review")
-            verdicts = [other["verdict"] for other in others]
-            if result["verdict"] == "unsure" and "fits" not in verdicts and 2 * verdicts.count("unsure") < len(verdicts):
-                continue  # not one episode of this download fits and most clearly don't, so a vague one says nothing
             if path not in paths or not self.usable(result) or (review and not review.get("unsure")):
                 continue
             if review:
