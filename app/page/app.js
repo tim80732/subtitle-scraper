@@ -36,8 +36,8 @@ function when(at, exact) {
 const site = (name, address, props) => el('a', { href: address, target: '_blank', rel: 'noopener', key: name, ...props }, name);
 const SITES = {
   r3sub: title => 'https://r3sub.com/search.php?s=' + encodeURIComponent(title.imdb || title.search),
-  SubHD: title => 'https://subhd.tv/search/' + encodeURIComponent(title.imdb || title.search),
-  Zimuku: title => 'https://zimuku.org/search?q=' + encodeURIComponent(title.search),
+  SubHD: title => 'https://subhd.tv/search/' + encodeURIComponent(title.chinese || title.imdb || title.search),
+  Zimuku: title => 'https://zimuku.org/search?q=' + encodeURIComponent(title.chinese || title.search),
 };
 const search = (name, title, props) => site(name, SITES[name](title), { key: name + title.id, 'aria-label': `Find ${title.name} on ${name}`, ...props });
 

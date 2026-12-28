@@ -5,6 +5,9 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## 1.2.2 — not released yet
 
+- SubHD is searched by IMDb number and Chinese name (before: only by the English name), so shows with a common name are found, and
+  a show whose name only contains yours, such as SKY Castle for Castle, no longer is. The links for searching by hand use the
+  Chinese name as well. What was not found before is searched for once more.
 - The lists on Overview and History have headings and straight columns.
 - Dates are written as 12/26, with the year if it was long ago.
 - In a narrow window the tabs get a line of their own over the full width, and the numbers on Overview two rows.

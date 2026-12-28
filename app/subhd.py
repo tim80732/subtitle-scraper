@@ -87,6 +87,25 @@ class SubHD:
                 self.last = time.monotonic()
 
 
+def chinese_name(result):
+    """What SubHD calls this film or show: 灵书妙探 of 灵书妙探 第二季 Castle. Empty if its name doesn't start with Chinese."""
+    name = re.split(r"\s*第\s*[\d一二三四五六七八九十]{1,3}\s*季|\s+(?=[A-Za-z0-9])", result["name"])[0].strip()
+    return name if len(re.findall(r"[\u4e00-\u9fff]", name)) > 1 else ""
+
+
+def original_name(result):
+    """The name after the Chinese one. Empty if that isn't in Latin letters."""
+    name = re.sub(r"^.*[\u3000-\u9fff\uac00-\ud7af]", "", result["name"]).strip(" -:\uff1a")
+    return name if re.search(r"[A-Za-z]", name) else ""
+
+
+def season_in_chinese(number):
+    """第二季, as SubHD writes it"""
+    ones = "一二三四五六七八九"
+    tens = ("" if number < 10 else "十" if number < 20 else ones[number // 10 - 1] + "十")
+    return f"第{tens}{ones[number % 10 - 1] if number % 10 else ''}季"
+
+
 def address(result):
     return f"{SITE}/a/{result['id']}"
 

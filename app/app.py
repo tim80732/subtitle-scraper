@@ -16,7 +16,7 @@ from ai import NoAnswer, agrees
 from downloads import KINDS as SUBTITLES, ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
 from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
 from store import Store
-from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, suitable
+from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chinese_name, original_name, season_in_chinese, suitable
 from subs import parse, rewrite
 from timing import clock, compare, long_gap
 
@@ -239,8 +239,8 @@ class App:
             self.store.write("ALTER TABLE runs ADD COLUMN paths TEXT DEFAULT '[]'")
         if "gone" not in [column[1] for column in self.store.read("PRAGMA table_info(drops)")]:
             self.store.write("ALTER TABLE drops ADD COLUMN gone INTEGER DEFAULT 0")
-        # links from before the list of files was looked at may lead to a file from Hong Kong
-        self.store.write("UPDATE titles SET hd = '' WHERE hd LIKE '%\"links\": [{%' AND hd NOT LIKE '%\"checked\"%'")
+        # before SubHD was searched by IMDb number and Chinese name, it could find nothing or another show
+        self.store.write("UPDATE titles SET hd = '' WHERE hd != '' AND hd NOT LIKE '%\"chinese\"%'")
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
         self.failed, self.ticks = set(), 0
@@ -1056,29 +1056,59 @@ class App:
 
         def enough():
             return any(r["episode"] is None for r in found.values()) or bool(found) and {episode[1] for episode in numbers if episode} <= {r["episode"] for r in found.values()}
-        for query in dict.fromkeys((self.by_hand(title), *([variants(title.name)[-1]] if title.season > 0 else []))):
-            for number in range(1, HD_PAGES + 1):
+
+        def look(query, pages=HD_PAGES):
+            for number in range(1, pages + 1):
                 self.say("searching SubHD")
                 results, more = self.hd.search(query, number)
-                found.update({r["id"]: r for r in results if suitable(r) and self.meant(title, r)})
+                found.update({r["id"]: r for r in results if suitable(r) and self.meant(title, r, chinese)})
                 if enough() or not more:
                     break
-            if found:
+        chinese = self.chinese_for(title)
+        if chinese and title.season > 0:  # the only search that gives one season and nothing else
+            look(f"{chinese} {season_in_chinese(title.season)}")
+        elif title.imdb:
+            look(title.imdb)
+        elif chinese:
+            look(chinese)
+        for query in dict.fromkeys((self.by_hand(title), *([variants(title.name)[-1]] if title.season > 0 else []))):
+            if enough():
                 break
+            look(query)
         best = self.best_on_subhd(title, lacking, list(found.values()))
-        self.store.write("UPDATE titles SET hd = ? WHERE id = ?", json.dumps({"at": time.time(), "checked": True, **best}), title.id)
+        self.store.write("UPDATE titles SET hd = ? WHERE id = ?", json.dumps({"at": time.time(), "chinese": chinese, **best}), title.id)
         if not compared:
             self.mark(title.id, "search", "Found on SubHD" if best["links"] else "Nothing found")
         return title.note or "Nothing on r3sub yet"
 
-    @staticmethod
-    def meant(title, result):
-        """Whether a result on SubHD is for this film or season. Its name is the Chinese one, and then usually the original one."""
-        original = re.sub(r"^.*[\u3000-\u9fff\uac00-\ud7af]", "", result["name"]).strip(" -:\uff1a")
-        if re.search(r"[A-Za-z]", original):
-            same = bool({plain(name) for name in variants(title.name)} & {plain(name) for name in variants(original)})
+    def chinese_for(self, title):
+        """What SubHD calls a film or show, by its IMDb number, or else by its name and year. Empty if that can't be told."""
+        self.say("searching SubHD")
+        if title.imdb:
+            results = self.hd.search(title.imdb)[0]
+        elif title.year:
+            results = [r for r in self.hd.search(f"{variants(title.name)[-1]} {title.year}")[0]
+                       if self.same_name(title, original_name(r)) and re.search(rf"(?<!\d){title.year}(?!\d)", r["title"]) and bool(r["seasons"]) == (title.season >= 0)]
         else:
-            same = names(result["title"], title) > 0
+            return ""
+        counted = collections.Counter(filter(None, map(chinese_name, results))).most_common(1)
+        return counted[0][0] if counted and counted[0][1] * 2 > len(results) else ""
+
+    @staticmethod
+    def same_name(title, name):
+        return bool(({plain(one) for one in variants(title.name)} & {plain(one) for one in variants(name)}) - {""})
+
+    @classmethod
+    def meant(cls, title, result, chinese=""):
+        """Whether a result on SubHD is for this film or season. Its name is the Chinese one, and then usually the original one."""
+        original = original_name(result)
+        if chinese and chinese_name(result):
+            same = chinese_name(result) == chinese
+        elif original:
+            same = cls.same_name(title, original)
+        else:  # by what the file is called up to its season, year or size: SKY.Castle isn't Castle
+            head = re.split(r"[ ._(\[-]*(?:\bS\d{1,2}(?!\d)|(?<!\d)(?:19|20)\d\d(?!\d)|(?<!\d)\d{3,4}[pi]\b)", re.sub(r"[\u3000-\u9fff\uac00-\ud7af]+", " ", result["title"]), maxsplit=1, flags=re.I)[0]
+            same = cls.same_name(title, head.strip(" ._-"))
         if title.season < 0:
             years = [int(year) for year in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", result["title"]) if year not in title.name]
             return same and not result["seasons"] and (not title.year or not years or any(abs(year - title.year) <= 1 for year in years))
@@ -1683,7 +1713,7 @@ class App:
                              refused=self.refused(title), hd=json.loads(title.hd or "{}") if title.state != "skipped" else {})
                 entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
                 if title.id not in busy and (title.id in put_off or title.state == "none"):  # the user may be able to get one
-                    hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "imdb": title.imdb})
+                    hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb})
                 else:
                     missing.append(entry)
         labels = [{"server": server, "path": path, "name": short(path), "ask": ask} for server, path, ask in
@@ -1724,6 +1754,12 @@ class App:
         return found
 
     @staticmethod
+    def in_chinese(title):
+        """What to type into the search box of a Chinese site, if SubHD told the Chinese name."""
+        chinese = json.loads(title.hd or "{}").get("chinese", "")
+        return chinese and chinese + (f" {season_in_chinese(title.season)}" if title.season > 0 else "")
+
+    @staticmethod
     def by_hand(title):
         """What to type into a site's search box."""
         return variants(title.name)[-1] + ("" if title.season < 1 else f" S{title.season:02}")
@@ -1740,7 +1776,7 @@ class App:
                 "redo": bool(title.redo), "connected": self.connected(title.server),
                 "searched": title.seen != "{}", "imdb": title.imdb, "total": self.store.one("SELECT count(*) FROM videos WHERE title = ?", ident)[0],
                 "version": listed(collections.Counter(version(path) for path, in self.store.read("SELECT path FROM videos WHERE title = ?", ident))),
-                "search": self.by_hand(title), "compared": sorted(sources),
+                "search": self.by_hand(title), "chinese": self.in_chinese(title), "compared": sorted(sources),
                 "busy": self.working["what"] if self.working and self.working["id"] == ident else
                 "waiting" if self.store.one("SELECT 1 FROM tasks WHERE title = ? AND NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", ident, shut or 1e12, time.time()) else "",
                 "offers": json.loads(title.offer or "{}").get("found", []), "hd": json.loads(title.hd or "{}"),
