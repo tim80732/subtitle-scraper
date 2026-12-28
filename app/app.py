@@ -1249,11 +1249,13 @@ class App:
             raise Unusable("that choice isn't there any more")
         title, folder, about, results = self.title(row[0]), row[1], json.loads(row[2]), json.loads(row[3])
         wanted = {v.path: v for v in self.wanted(title.id)}
-        chosen = {path: r for path, r in results.items() if path in wanted and (path in only if only else self.usable(r))}
+        # of a season only episodes that clearly fit by themselves; the user takes any other one by one
+        fits = self.usable if title.season < 0 else self.sure
+        chosen = {path: r for path, r in results.items() if path in wanted and (path in only if only else fits(r))}
         if not chosen and only:
             raise Unusable("this video doesn't need it any more")
         if not chosen:
-            raise Unusable("this one doesn't fit your version")
+            raise Unusable("this one doesn't fit your version" if title.season < 0 else "no episode clearly fits, so choose them one by one")
         with self.store.together():  # so that no answer is handled before all of these are noted
             if not self.store.one("SELECT 1 FROM runs WHERE title = ? AND state = 'open'", title.id):
                 self.open_run(title.id, False)
@@ -1524,6 +1526,22 @@ class App:
             words.append(f"speed adjusted {max(0.01, abs(speed - 1) * 100):.{1 if abs(speed - 1) > 0.0005 else 2}f}%")
         return ", ".join(words) or "timing not changed"
 
+    def evidence(self, result):
+        """What speaks for and against one episode of a download, judged by itself."""
+        clear, review, words = self.sure(result), result.get("review") or {}, []
+        gap = long_gap(result["missing"], result.get("until") or result["ends"]) if self.usable(result) else None
+        if result["points"]:
+            words.append(f"{result['good']} of {amount(result['points'], 'sound check' if result['typical'] is None else 'check')} match")
+        if result["verdict"] == "other cut":
+            words.append(f"the timing jumps at {clock(result['jump_at'])}")
+        if self.usable(result):
+            words.append(self.change_words(result))
+        if gap:
+            words.append(f"no Chinese between {clock(gap[0])} and {clock(gap[1])}")
+        if review:
+            words.append(f"the AI {'agrees' if review['ok'] else 'isn\'t sure' if review.get('unsure') else 'says no'}: {review['why']}")
+        return {"clear": clear, "look": "fits" if clear else "part" if result["verdict"] == "fits" else "vague" if result["verdict"] == "unsure" else "no", "words": " · ".join(words)}
+
     def describe(self, row, wanted, first, film):
         """One candidate, in words for the page."""
         ident, source, folder, about, results = row
@@ -1554,7 +1572,8 @@ class App:
             cover = "covers the whole film" if good and not gaps else ""
             lines += [f"Nothing between {clock(a)} and {clock(b)}" for a, b in gaps[:2]]
         else:
-            cover = f"fits {len(good)} of {amount(wanted, 'episode')}"
+            clear = sum(map(self.sure, results.values()))
+            cover = f"{clear} of {amount(wanted, 'episode')} clearly fit{'s' if clear == 1 else ''}" + (f", {len(good) - clear} not clear" if len(good) > clear else "")
             if gaps:
                 lines.append(f"{amount(sum(bool(r['missing']) for r in good), 'episode')} with a part that has no Chinese")
         reviews = [r["review"] for r in results.values() if r.get("review")]
@@ -1566,9 +1585,9 @@ class App:
             lines.append(remark[:1].upper() + remark[1:])
         place = {"r3sub": "r3sub", "upload": "your file", "own": "already next to the video"}[source]
         return {"id": ident, "heading": about["heading"] + ("" if source == "upload" else ", Traditional Chinese"), "source": source, "address": about["address"],
-                "title": about["title"], "summary": " · ".join(x for x in (place, kinds, cover) if x), "tag": tag[0], "tone": tag[1], "usable": len(good), "lines": lines,
+                "title": about["title"], "summary": " · ".join(x for x in (place, kinds, cover) if x), "tag": tag[0], "tone": tag[1], "usable": len(good), "clear": sum(map(self.sure, results.values())), "lines": lines,
                 "file": any_one["name"] if film and source != "own" else "",
-                "episodes": [{"path": path, "name": short(path), "verdict": r["verdict"], "good": r["good"], "points": r["points"],
+                "episodes": [{"path": path, "name": short(path), "verdict": r["verdict"], "good": r["good"], "points": r["points"], **self.evidence(r),
                               "jump": clock(r["jump_at"]) if r["verdict"] == "other cut" else ""} for path, r in sorted(results.items())]}
 
     # --- Jellyfin and tidying up ----------------------------------------------------------------

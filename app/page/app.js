@@ -3,7 +3,7 @@
 // Names and texts from websites and files are only ever added as text, never as HTML.
 const page = document.querySelector('#page'), lost = document.querySelector('#lost'), note = document.querySelector('#note');
 let shown = '', timer = 0, noteTimer = 0;
-const opened = new Set(), picked = {}, episodes = {}, looks = {}, labelled = {}, answers = new Map();
+const opened = new Set(), picked = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
 let draft = null, solverDraft = null, jellyfinDraft = null, sonarrDraft = null;  // what was typed in the settings but not saved yet
 
@@ -465,15 +465,15 @@ function drawTitle(title) {
       sub(candidate.summary), candidate.lines.map(line => sub(line)), sub(others(title, candidate)), sub(candidate.file),
       candidate.address && el('a', { className: 'sub', href: candidate.address, target: '_blank', rel: 'noopener', key: 'site' + candidate.id }, candidate.title || 'Show on r3sub'))))));
 
-  if (chosen) parts.push(drawPreview(title, chosen));
+  if (chosen) parts.push(title.film ? [el('h3', {}, 'Preview'), drawPreview(title, chosen, chosen.episodes[0])] : drawEpisodes(title, chosen));
   parts.push(el('div', { className: 'buttons' },
-    chosen && el('button', {
+    chosen && (title.film || chosen.clear > 1) && el('button', {
       type: 'button', className: 'main', key: 'use', disabled: !chosen.usable || title.state === 'saving',
       onclick: does(async () => { await call('api/use', { candidate: chosen.id }); return 'Saving it next to the video'; }),
-    }, title.film ? 'Use this one' : `Use for ${amount(chosen.usable, 'episode')}`),
+    }, title.film ? 'Use this one' : `Use the ${chosen.clear} that clearly fit`),
     !title.busy && go(title.searched ? 'Look for more' : 'Search r3sub', 'api/search', { titles: [title.id] }, 'Searching'),
     title.state !== 'skipped' && go(title.redo ? 'Keep what I have' : `Skip this ${what}`, 'api/skip', { title: title.id }, title.redo ? 'Nothing was changed' : 'Skipped. You find it under Skipped', !title.redo)));
-  if (chosen && !chosen.usable) parts.push(sub("This one doesn't seem to fit your version. Choose another, or look at the lines above and use it anyway."));
+  if (title.film && chosen && !chosen.usable) parts.push(sub("This one doesn't seem to fit your version. Choose another, or look at the lines above and use it anyway."));
   parts.push(drawUpload(title));
   return parts;
 }
@@ -491,21 +491,33 @@ function remembered(address) {  // these answers never change while the page is 
   return answers.get(address);
 }
 
-function drawPreview(title, candidate) {
-  const good = one => ['fits', 'unsure'].includes(one.verdict), number = one => one.name.split(' ').pop();
-  const episode = candidate.episodes.find(one => one.path === episodes[title.id]) || candidate.episodes.find(good) || candidate.episodes[0];
+const LOOKS = { fits: ['Timing fits', 'ok'], part: ['Part missing', 'warn'], vague: ['Not clear', 'warn'], no: ["Doesn't fit", 'bad'] };
+function drawEpisodes(title, candidate) {  // every episode by itself, those that are worth a look first
+  const order = Object.keys(LOOKS), all = [...candidate.episodes].sort((a, b) => order.indexOf(a.look) - order.indexOf(b.look) || a.path.localeCompare(b.path));
+  const first = all.filter(one => one.look !== 'no'), rest = all.length - first.length, key = 'rest' + candidate.id, list = !first.length || opened.has(key) ? all : first;
+  const flip = name => () => { if (!opened.delete(name)) opened.add(name); refresh(true); };
+  return [el('h3', {}, 'Episodes'), el('div', { className: 'rows' }, list.map(one => {
+    const number = one.name.split(' ').pop(), look = `look${candidate.id}${one.path}`, anyway = one.look === 'no' ? 'Use anyway' : 'Use';
+    return el('div', { className: 'episode' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, el('div', { className: 'what' }, el('b', {}, number), tag(...LOOKS[one.look])), sub(one.words)),
+      el('div', { className: 'acts' }, button(opened.has(look) ? 'Close' : 'Look', flip(look), { key: look, 'aria-label': `${opened.has(look) ? 'Close' : 'Look at'} ${number}` }),
+        button(anyway, does(async () => { await call('api/use', { candidate: candidate.id, path: one.path }); return `Saving ${number} next to the video`; }),
+          { key: 'use' + look, 'aria-label': `${anyway} for ${number}`, disabled: title.state === 'saving' }))),
+    opened.has(look) && drawPreview(title, candidate, one));
+  }), first.length > 0 && rest > 0 && el('div', { className: 'line' }, button(opened.has(key) ? 'Show fewer' : `Show more (${amount(rest, 'episode')})`, flip(key), { className: 'plain', key })))];
+}
+
+function drawPreview(title, candidate, episode) {
+  const good = one => ['fits', 'unsure'].includes(one.verdict);
   const which = `candidate=${candidate.id}&path=${encodeURIComponent(episode.path)}`;
   const look = looks[which] = looks[which] || { checks: false, turn: 0, open: new Set() };
   const box = el('div', { className: 'card' });
-  const choose = !title.film && el('select', { 'aria-label': 'Episode', key: 'episode', onchange: event => { episodes[title.id] = event.target.value; refresh(true); } },
-    candidate.episodes.map(one => el('option', { value: one.path, selected: one === episode }, number(one) + (good(one) ? '' : ", doesn't fit"))));
   const tab = (text, checks) => button(text, () => { look.checks = checks; show(); }, { 'aria-pressed': String(look.checks === checks) });
   const failed = error => el('p', { className: 'sub' }, error instanceof TypeError ? "The app doesn't answer" : error.message);
 
   function show() {
     const inside = el('div', {}, el('p', { className: 'sub' }, look.checks ? 'Comparing again…' : 'Reading these lines from the video…'));
     const wanted = [look.checks, look.turn].join();
-    fill(box, [el('div', { className: 'tabs' }, tab('Lines', false), tab('All checks', true)), inside, !good(episode) && useAnyway()]);
+    fill(box, [el('div', { className: 'tabs' }, tab('Lines', false), tab('All checks', true)), inside, title.film && !good(episode) && useAnyway()]);
     (look.checks ? remembered('api/checks?' + which).then(drawChecks) : remembered(`api/preview?${which}&turn=${look.turn}`).then(drawLines))
       .catch(error => [failed(error)]).then(nodes => { if (wanted === [look.checks, look.turn].join()) fill(inside, nodes); });
   }
@@ -543,17 +555,16 @@ function drawPreview(title, candidate) {
   }
 
   function useAnyway() {
-    const name = title.film ? '' : ` for ${number(episode)}`;
     return el('div', { className: 'anyway' }, sub([episode.jump ? `The timing jumps at about ${episode.jump}` : "The timing doesn't match what is said",
       episode.points && `${episode.good} of ${episode.points} checks match`]),
-    el('div', { className: 'buttons' }, button('Use anyway' + name, does(async () => {
+    el('div', { className: 'buttons' }, button('Use anyway', does(async () => {
       await call('api/use', { candidate: candidate.id, path: episode.path });
       return 'Saving it next to the video';
     }), { key: 'anyway', disabled: title.state === 'saving' })));
   }
 
   show();
-  return [el('div', { className: 'head' }, el('h3', {}, 'Preview'), choose), box];
+  return box;
 }
 
 function drawPairs({ lines, source }) {  // built-in lines next to the Chinese, with when each starts

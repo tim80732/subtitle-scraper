@@ -6,6 +6,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 ## 1.2.1 — 2026-12-28
 
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
+- Every episode of a season pack has its own line with its own result, Look and Use. The button for several episodes only
+  takes those whose timing clearly fits; before, it took unclear ones as well.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
 
 ## 1.2.0 — 2026-12-28

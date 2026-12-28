@@ -127,6 +127,14 @@ a.button:hover { background: var(--soft); }
 .rows.gap { margin: 14px 0; }
 .moment + .moment { border-top: 1px solid var(--line); }
 .moment .sub { margin-bottom: 3px; }
+.episode { padding: 16px 0; }
+.episode + .episode, .episode + .line { border-top: 1px solid var(--line); }
+.episode .line { gap: 12px 18px; }
+.episode .what { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.episode .what b { font-weight: 600; }
+.episode .grow > .sub { margin-top: 6px; line-height: 1.55; }
+.episode .acts { display: flex; gap: 10px; }
+.episode > .card { background: var(--back); margin-top: 16px; padding: 16px 18px; }
 .how { border: 0; margin: 4px 0 0; }
 .how summary { padding: 0; gap: 6px; font-size: 13px; color: var(--accent); }
 .how ol { margin: 6px 0 0; padding-left: 20px; }
@@ -168,6 +176,9 @@ summary .grow { flex: 1; min-width: 0; }
   .run .acts > * { margin-top: 12px; }
   .field { flex-wrap: wrap; }
   .field input { flex-basis: 100%; }
+  .episode .line { flex-wrap: wrap; }
+  .episode .line > .grow { flex-basis: 100%; }
+  .episode .acts { margin-left: auto; }
   .stages { grid-template-columns: 1fr; }
   .stages li { padding: 0 0 16px 30px; min-height: 44px; }
   .stages li:last-child { padding-bottom: 0; min-height: 0; }
