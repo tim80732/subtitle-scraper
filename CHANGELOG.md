@@ -3,6 +3,12 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
+## 1.2.1 — 2026-12-28
+
+- Pages about one title have a button back to the list they were opened from, at the same place on it.
+- A dropped file that didn't fit is no longer listed for a title you skipped.
+- When most episodes of a download clearly don't fit, the vague ones no longer need your action.
+
 ## 1.2.0 — 2026-12-28
 
 - Every title without good Chinese that was never searched for is now searched once by itself, also those that were in

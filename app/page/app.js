@@ -40,7 +40,7 @@ const SITES = {
 const search = (name, title, props) => site(name, SITES[name](title), { key: name + title.id, 'aria-label': `Find ${title.name} on ${name}`, ...props });
 
 // Which film this page is about. It stays in view while scrolling.
-const film = data => el('div', { className: 'film' }, el('h2', {}, data.name), data.version && tag(data.version));
+const film = data => el('div', { className: 'film' }, el('a', { className: 'button back', href: back.hash, key: 'back' }, `← ${NAMES[back.hash.replace(/^#\/?/, '')] || 'Need action'}`), el('h2', {}, data.name), data.version && tag(data.version));
 
 function say(text) {
   clearTimeout(noteTimer);
@@ -93,6 +93,11 @@ function route() {
   return [views[name] ? name : 'home', rest.filter(Boolean)];
 }
 
+// Pages about one title are opened from a list, and Back leads there again, to the same place on it.
+const NAMES = { '': 'Progress', choose: 'Need action', lost: 'Not found', skipped: 'Skipped', history: 'History' };
+const inside = hash => /^#\/(choose|label)\/./.test(hash);
+let here = null, back = { hash: '#/choose', y: 0 }, restore = 0;
+
 async function refresh(force) {
   clearTimeout(timer);
   const at = location.hash, [name, rest] = route(), view = views[name];
@@ -104,6 +109,7 @@ async function refresh(force) {
     if (force === true || now !== shown) {
       shown = now;
       draw(view.draw(data, ...rest));
+      if (restore) { scrollTo(0, restore); restore = 0; }
     }
     if (rest.length && data.name) document.title = `${data.name} · Subtitle Scraper`;
     if (data.counts) {
@@ -137,9 +143,13 @@ function fill(place, nodes) {  // the button that was just used keeps the focus
 }
 
 function open() {
-  const [name] = route();
+  const [name] = route(), now = location.hash;
+  if (inside(now) && here !== null && !inside(here)) back = { hash: here || '#/', y: scrollY };
+  restore = here !== null && inside(here) && now === back.hash ? back.y : 0;
+  here = now;
+  const tab = inside(now) ? back.hash.replace(/^#\/?/, '') || 'home' : name;
   for (const link of document.querySelectorAll('nav a')) {
-    if (link.dataset.page === (name === 'label' ? 'choose' : name)) link.setAttribute('aria-current', 'page');
+    if (link.dataset.page === tab) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   shown = '';
@@ -430,7 +440,7 @@ function drawTitle(title) {
   const what = title.film ? 'video' : 'season', problems = title.videos.filter(video => video.problem);
   const missing = title.videos.length - problems.length;
   const compared = title.compared.length && `timing compared with ${title.compared.map(name => (name === 'English' ? 'the built-in English' : name)).join(' and ')}`;
-  const go = (text, address, given, message) => button(text, does(async () => { await call(address, given); return message; }));
+  const go = (text, address, given, message, leave) => button(text, does(async () => { await call(address, given); if (leave) location.hash = back.hash; return message; }));
   const parts = [
     film(title),
     sub(title.redo ? 'looking for another subtitle' : missing > 0 && (title.film ? 'no Chinese yet' : `${amount(missing, 'episode')} without Chinese`), compared),
@@ -462,7 +472,7 @@ function drawTitle(title) {
       onclick: does(async () => { await call('api/use', { candidate: chosen.id }); return 'Saving it next to the video'; }),
     }, title.film ? 'Use this one' : `Use for ${amount(chosen.usable, 'episode')}`),
     !title.busy && go(title.searched ? 'Look for more' : 'Search r3sub', 'api/search', { titles: [title.id] }, 'Searching'),
-    title.state !== 'skipped' && go(title.redo ? 'Keep what I have' : `Skip this ${what}`, 'api/skip', { title: title.id }, title.redo ? 'Nothing was changed' : 'Skipped')));
+    title.state !== 'skipped' && go(title.redo ? 'Keep what I have' : `Skip this ${what}`, 'api/skip', { title: title.id }, title.redo ? 'Nothing was changed' : 'Skipped. You find it under Skipped', !title.redo)));
   if (chosen && !chosen.usable) parts.push(sub("This one doesn't seem to fit your version. Choose another, or look at the lines above and use it anyway."));
   parts.push(drawUpload(title));
   return parts;
@@ -580,7 +590,7 @@ function drawUpload(title) {
 
 // --- which Chinese is this? -------------------------------------------------------------------
 function drawLabel(data, path) {
-  const { tracks, question } = data, look = labelled[path], taiwan = question === 'taiwan', given = look.answers, home = () => { location.hash = '#/'; };
+  const { tracks, question } = data, look = labelled[path], taiwan = question === 'taiwan', given = look.answers, home = () => { location.hash = back.hash; };
   if (!tracks.length) return [film(data), el('p', {}, 'Nothing to check here any more.')];
   const ready = () => (taiwan ? 'one' in given : tracks.every(track => given[track.nth]));
   const save = el('button', {

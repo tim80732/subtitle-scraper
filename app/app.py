@@ -651,8 +651,10 @@ class App:
             return ""
         paths = {v.path for v in self.wanted(title)} if paths is None else paths
         rows = [json.loads(row) for row, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)] if rows is None else rows
-        for path, result in (item for results in rows for item in results.items()):
+        for path, result, others in ((*item, results.values()) for results in rows for item in results.items()):
             review = result.get("review")
+            if result["verdict"] == "unsure" and 2 * sum(map(self.usable, others)) < len(others):
+                continue  # most episodes of this download clearly don't fit, so a vague one says nothing
             if path not in paths or not self.usable(result) or (review and not review.get("unsure")):
                 continue
             if review:
@@ -1109,7 +1111,10 @@ class App:
                 "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? ORDER BY id DESC LIMIT 20", time.time() - 86400):
             row = {"id": ident, "name": name, "title": 0, "text": problem, "state": "problem"}
             if json.loads(titles):
-                rows += [{**row, "title": title, **self.outcome(title, folder)} for title in json.loads(titles) if self.title(title)]
+                for title in filter(self.title, json.loads(titles)):
+                    outcome = self.outcome(title, folder)
+                    if self.title(title).state != "skipped" or outcome["state"] == "added":  # the user is done with a skipped one
+                        rows.append({**row, "title": title, **outcome})
             elif problem:
                 rows.append(row)
             elif self.store.one("SELECT 1 FROM tasks WHERE kind = 'sort' AND ref = ?", str(ident)):
