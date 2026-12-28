@@ -3,7 +3,7 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
-## 1.2.2 — not released yet
+## 1.2.2 — 2026-12-28
 
 - SubHD is searched by IMDb number and Chinese name (before: only by the English name), so shows with a common name are found, and
   a show whose name only contains yours, such as SKY Castle for Castle, no longer is. The links for searching by hand use the
