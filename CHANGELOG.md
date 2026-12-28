@@ -5,10 +5,16 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## 1.2.1 — 2026-12-28
 
-- **Overview** (before: Progress) shows how many of your movies and episodes have Chinese, and has a search for your library.
+- **A bar at the bottom of every page** shows what the app is working on: title, episode, version and stage. Open it to see how
+  every episode is doing and what is next, and to pause or skip. For subtitles that are saved from inside a video it shows
+  how much of the video was read. It is gone when nothing is running.
+- **Overview** (before: Progress) shows how many of your movies and episodes have Chinese, what is new in your library and how
+  that is getting on, and has a search for your library. Episodes you skipped no longer count as missing.
   **Find subtitle** works for every title. If it has Chinese already, that stays until you choose another.
 - **Clean up** takes adverts and marks out of a subtitle you already have, and turns ASS into SRT. Words and timing stay, and
   it can be undone. Type "clean" in the search to see where there is something to clean up.
+- **Need action** only has what needs you, with one block for a season. **History** has one line for each title, by day; open
+  it to undo an episode.
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
 - Every episode of a season pack has its own line with its own result, Look and Use. The button for several episodes only
   takes those whose timing clearly fits; before, it took unclear ones as well.
@@ -24,6 +30,9 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - When every line of a file has Chinese and English together, the English is left out too.
 - `/api/pending` lists the titles that need a download by a person, with their links, and `/api/drop` says what became of a file.
   See "For other programs" in the README.
+- Files for a season can come one by one: every episode that fits is saved, and files that come while others are being saved
+  are recognized.
+- SubHD: more pages of results are read while there is nothing for some of the missing episodes.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
 
 ## 1.2.0 — 2026-12-28

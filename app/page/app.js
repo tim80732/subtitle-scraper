@@ -2,6 +2,7 @@
 // Asks the app how things are every few seconds, and draws the page again when something changed.
 // Names and texts from websites and files are only ever added as text, never as HTML.
 const page = document.querySelector('#page'), lost = document.querySelector('#lost'), note = document.querySelector('#note');
+const work = document.querySelector('#work');
 let shown = '', timer = 0, noteTimer = 0;
 const opened = new Set(), picked = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
@@ -27,9 +28,9 @@ const clock = at => `${Math.floor(at / 3600)}:${two(at / 60 % 60)}:${two(at % 60
 const tenths = at => { const all = Math.max(0, Math.round(at * 10)); return `${clock(Math.floor(all / 10))}.${all % 10}`; };
 
 function when(at, exact) {
-  const date = new Date(at * 1000), time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const date = new Date(at * 1000), time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   if (date.toDateString() === new Date().toDateString()) return time;
-  return date.toLocaleDateString([], { day: 'numeric', month: 'short' }) + (exact ? ' ' + time : '');
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + (exact ? ' ' + time : '');
 }
 const site = (name, address, props) => el('a', { href: address, target: '_blank', rel: 'noopener', key: name, ...props }, name);
 const SITES = {
@@ -73,7 +74,7 @@ const does = work => async event => {
 
 // --- pages ------------------------------------------------------------------------------------
 const views = {
-  home: { load: () => call('api/state'), draw: drawProgress },
+  home: { load: () => call('api/state'), draw: drawHome },
   lost: { load: () => call('api/state'), draw: drawLost },
   skipped: { load: () => call('api/state'), draw: drawSkipped },
   choose: { load: id => call(id ? 'api/title?id=' + id : 'api/state'), draw: (data, id) => (id ? drawTitle(data) : drawAction(data)) },
@@ -94,7 +95,7 @@ function route() {
 }
 
 // Pages about one title are opened from a list, and Back leads there again, to the same place on it.
-const NAMES = { '': 'Overview', choose: 'Need action', lost: 'Not found', skipped: 'Skipped', history: 'History' };
+const NAMES = { '': 'Overview', choose: 'Need action', lost: 'Not found', skipped: 'Skipped', history: 'History', settings: 'Settings' };
 const inside = hash => /^#\/(choose|label)\/./.test(hash);
 let here = null, back = { hash: '#/choose', y: 0 }, restore = 0;
 
@@ -110,16 +111,10 @@ async function refresh(force) {
       shown = now;
       draw(view.draw(data, ...rest));
       if (restore) { scrollTo(0, restore); restore = 0; }
+      light();
     }
     if (rest.length && data.name) document.title = `${data.name} · Subtitle Scraper`;
-    if (data.counts) {
-      const { action } = sorted(data), badge = document.querySelector('#action');
-      badge.textContent = action;
-      badge.hidden = !action;
-      document.title = (action ? `(${action}) ` : '') + 'Subtitle Scraper' + (data.name && ` · ${data.name}`);
-      document.querySelector('#server').textContent = data.name;
-      showProgress(data);
-    }
+    if (data.counts) everywhere(data);
   } catch (error) {
     if (at !== location.hash) return;
     if (error instanceof TypeError && error.message.match(/fetch|network|load/i)) lost.hidden = false;
@@ -133,12 +128,45 @@ async function refresh(force) {
   if (!view.once) timer = setTimeout(refresh, document.hidden ? 20000 : 2500);
 }
 
+// What every page shows: how many titles need the user, and what the app is doing.
+let told = 0;
+function everywhere(data) {
+  told = Date.now();
+  const { action } = sorted(data), badge = document.querySelector('#action');
+  badge.textContent = action;
+  badge.hidden = !action;
+  if (!route()[1].length) document.title = (action ? `(${action}) ` : '') + 'Subtitle Scraper' + (data.name && ` · ${data.name}`);
+  document.querySelector('#server').textContent = data.name;
+  drawWork(data);
+}
+
+function keepUp() {  // pages that show something else ask for it now and then
+  if (!document.hidden && Date.now() - told > 4000) call('api/state').then(everywhere).catch(() => {});
+}
+
+// Go to a page and show one title on it.
+let spot = 0;
+function jump(hash, title) {
+  spot = title;
+  if (location.hash === hash) refresh(true);
+  else location.hash = hash;
+}
+
+function light() {
+  const node = spot && page.querySelector(`[data-title="${spot}"]`);
+  spot = 0;
+  if (!node) return;
+  if (node.tagName === 'DETAILS') node.open = true;
+  node.classList.add('found');
+  node.scrollIntoView({ block: 'center' });
+}
+
 const draw = nodes => fill(page, nodes);
 
 function fill(place, nodes) {  // the button that was just used keeps the focus
   const key = document.activeElement && document.activeElement.dataset.key;
   place.replaceChildren(...nodes.flat(5).filter(Boolean));
-  const same = key && [...page.querySelectorAll('[data-key]')].find(node => node.dataset.key === key);
+  const same = key && [...place.querySelectorAll('[data-key]')].find(node => node.dataset.key === key);
   if (same) same.focus({ preventScroll: true });
 }
 
@@ -158,7 +186,7 @@ function open() {
   refresh();
 }
 
-// --- progress ---------------------------------------------------------------------------------
+// --- pieces -----------------------------------------------------------------------------------
 function row(name, link, details, ...rest) {
   const words = link ? el('a', { className: 'name', href: link, key: link + name }, name) : el('div', { className: 'name' }, name);
   return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, words, sub(details)), rest);
@@ -189,108 +217,108 @@ function sorted(data) {
   return found;
 }
 
+// --- the bar at the bottom --------------------------------------------------------------------
 const STAGES = [['search', 'Search'], ['download', 'Download'], ['timing', 'Timing'], ['ai', 'AI check'], ['done', 'Completed']];
-const narrow = matchMedia('(max-width: 620px)');
-const holding = new Map(), completed = new Map(), HOLD = 5000;
-let known = null;
+const HOLD = 15000, holding = new Map(), SAVED = /^(Chinese(?: and English)?) saved from the video/;
+let known = null, unfolded = false, showing = '', worked = '';
 
-function drawStages(run) {  // the stages of one title, as a bar
-  const at = STAGES.findIndex(([key]) => key === run.stage), open = run.state === 'open';
-  const now = open && (run.steps[run.stage] || {}).at ? at + 1 : at;
-  const sameDay = stamp => !run.ended || new Date(stamp * 1000).toDateString() === new Date(run.ended * 1000).toDateString();
-  const time = stamp => (sameDay(stamp) ? new Date(stamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : when(stamp, true));
-  return el('ol', { className: 'stages', 'aria-label': 'Stages' }, STAGES.map(([key, name], n) => {
-    const step = run.steps[key] || {}, look = run.state === 'done' || n < now ? 'did' : n > now ? '' : open && !run.until ? 'doing' : 'stuck';
-    const words = open && n === now ? [run.until ? `Tries again at ${when(run.until, true)}` : large(run.what)] : look ? [step.text, step.at > 0 && time(step.at)] : [];
-    return el('li', { className: look, ...(n === now && open ? { 'aria-current': 'step' } : {}) }, name, words.filter(Boolean).map(text => el('div', { className: 'sub' }, text)));
-  }));
+const steps = (names, now, look, part) => el('ol', { className: 'steps', 'aria-label': 'Stages' }, names.map((name, n) => el('li', {
+  className: n < now ? 'did' : n === now ? look : '', style: `--part:${part || 45}%`, ...(n === now ? { 'aria-current': 'step' } : {}) }, el('span', {}, name))));
+
+function stages(run) {
+  const names = STAGES.map(([, name]) => name), at = STAGES.findIndex(([key]) => key === run.stage);
+  if (run.state === 'done') return steps(names, 5);
+  if (run.state !== 'open') return steps(names, at, 'stuck');
+  return steps(names, (run.steps[run.stage] || {}).at ? at + 1 : at, run.until || run.paused ? 'stuck' : 'doing');
 }
 
-function drawRun(run, details, acts, bar) {
-  return el('div', { className: 'card run' }, el('div', { className: 'head-of' }, el('a', { className: 'name', href: titleLink(run.title), key: 'run' + run.title }, run.name), sub(details)),
-    el('div', { className: 'acts' }, acts), drawStages(run), bar);
-}
+const MARKS = { ok: ['✓', 'done'], look: ['!', 'needs you'], now: ['', 'now'], '': ['', 'not yet'] };
+const episodeList = run => el('ul', { className: 'epl' }, run.episodes.map(one => el('li', { className: 'e-' + (one.look === 'now' && run.paused ? 'stop' : one.look || 'none') },
+  el('i', { 'aria-hidden': 'true' }, MARKS[one.look][0]), one.look === 'look' ? el('a', { href: '#/choose', key: 'ep' + one.name, title: 'Show it in Need action', onclick: event => { event.preventDefault(); fold(); jump('#/choose', run.title); } }, one.name) : one.name,
+  el('span', { className: 'hide' }, ` ${MARKS[one.look][1]}`))));
+const fold = () => { unfolded = false; };
 
-function drawNow(data, found) {
-  const { progress } = data, cards = [], seen = progress.ended.map(run => [`${run.id}@${run.ended}`, run]);
-  for (const [key, run] of seen) {  // what ended just now stays in view for a moment
-    if (known && !known.has(key) && progress.clock - run.ended < 15) {
-      holding.set(key, { run, until: Date.now() + HOLD });
-      setTimeout(() => { if (route()[0] === 'home') refresh(true); }, HOLD + 50);
-    }
-  }
-  known = new Set([...(known || []), ...seen.map(([key]) => key)]);
-  for (const [key, { run, until }] of holding) {
-    if (until <= Date.now() || progress.now.some(one => one.title === run.title)) holding.delete(key);
-    else {
-      cards.push(drawRun(run, { done: run.about, action: 'Moves to Need action', none: 'Moves to Not found' }[run.state], run.state === 'action' && button('Open', () => { location.hash = '#/choose'; }, { key: 'toaction' })));
-    }
-  }
-  const reading = data.library.flatMap(library => library.now).find(job => job.worker === 'slow' && job.what === READING);
-  for (const run of progress.now) {
-    const acts = run.until ? (run.kind === 'review' ? goTo('Decide myself', run.title) : tryNow())
-      : [run.kind !== 'add' && skip(run.title), ['online', 'subhd'].includes(run.kind) && !progress.held && button('Pause', does(() => call('api/hold', { on: true })), { key: 'hold' })];
-    cards.push(drawRun(run, run.why || (run.redo ? 'Looking for another subtitle · the one you have stays until you choose' : run.about), acts, run.stage === 'timing' && reading && el('div', { className: 'track', key: 'slow' }, el('div'))));
-  }
-  const waiting = progress.waiting.length, card = (name, details, act) => cards.push(el('div', { className: 'card' }, el('div', { className: 'line' },
-    el('div', { className: 'grow' }, el('div', { className: 'name' }, name), sub(details)), act)));
+// What the bar shows now, or nothing.
+function doing(data) {
+  const { progress } = data, all = new Map([...data.choose, ...data.hand.titles, ...data.missing].map(title => [title.id, title]));
+  const jobs = data.library.flatMap(library => library.now), save = jobs.find(job => job.kind === 'save'), still = data.library.find(library => library.paused);
+  const ended = [...progress.ended.map(run => ({ key: `${run.id}@${run.ended}`, at: run.ended, run })),
+    ...data.events.filter(event => SAVED.test(event.text)).map(event => ({ key: `${event.title}@${event.at}`, at: event.at, saved: event }))];
+  for (const one of ended) if (known && !known.has(one.key) && progress.clock - one.at < 60) holding.set(one.key, { ...one, until: Date.now() + HOLD });
+  known = new Set([...(known || []), ...ended.map(one => one.key)]);
+  if (unfolded && holding.has(showing)) holding.get(showing).until = Date.now() + HOLD;  // not while it is being read
+  for (const [key, one] of holding) if (one.until < Date.now() || one.run && progress.now.some(run => run.title === one.run.title)) holding.delete(key);  // or it goes on
+
+  const next = progress.waiting.map(id => all.get(id)).filter(Boolean);
+  const queue = next.length > 0 && ['Up next', [next.slice(0, 3).map(title => el('a', { className: 'go', href: titleLink(title.id), key: 'next' + title.id }, named(title))), next.length > 3 && sub(`and ${next.length - 3} more`)]];
+  const hold = on => button(on ? 'Pause' : 'Resume', does(() => call('api/hold', { on })), { key: 'hold', className: on ? '' : 'main' });
+  const pause = on => button(on ? 'Pause' : 'Resume', does(() => call('api/pause', { on })), { key: 'pause', className: on ? '' : 'main' });
+  const nameOf = run => run.name + (run.episode || run.episodes.length === 1 ? ` · ${run.episode || run.episodes[0].name}` : '');
+  const about = run => {
+    const count = /^(\d+) found/.exec((run.steps.search || {}).text || ''), made = (run.steps.download || {}).text;
+    return [made ? ['Subtitle', [made, ' ', count && el('span', { className: 'sub' }, run.nth ? `${run.nth} of ${count[1]} found` : count[0])]] : run.what && ['Now', large(run.what)],
+      run.redo && ['Keeps', 'The subtitle you have, until you choose another'], run.episodes.length > 1 && ['Episodes', episodeList(run)]];
+  };
+  const saving = save && [save.heading, save.episode].filter(Boolean).join(' · ');
+
+  const finished = one => {
+    if (one.saved) return { key: one.key, dot: 'ok', name: one.saved.name, bar: steps(['Read video', 'Check language', 'Completed'], 3), side: tag('Added', 'ok'),
+      facts: [['Subtitle', ['Built in ', el('span', { className: 'sub' }, SAVED.exec(one.saved.text)[1])]]], acts: button('Show history', () => { fold(); jump('#/history', one.saved.title); }) };
+    const { run } = one, asks = run.asks > 0 || run.state === 'action', words = run.film ? 'Need action' : `${run.asks} need action`;
+    return { key: one.key, dot: run.state === 'done' ? 'ok' : 'warn', name: run.episodes.length === 1 ? nameOf(run) : run.name, version: run.version, bar: stages(run),
+      side: [run.added > 0 && tag(run.film ? 'Added' : `${run.added} added`, 'ok'), asks && tag(run.asks ? words : 'Need action', 'warn'), run.state === 'none' && tag('Not found')],
+      facts: about({ ...run, what: '' }), acts: [asks && !run.episodes.some(episode => episode.look === 'look') && button('Show in Need action', () => { fold(); jump('#/choose', run.title); }),
+        run.added > 0 && button('Show history', () => { fold(); jump('#/history', run.title); })] };
+  };
+  const running = run => {
+    const at = run.episodes.findIndex(episode => episode.name === run.episode);
+    return { key: 'run' + run.title, dot: run.until ? 'warn' : '', name: nameOf(run), version: run.version, bar: stages(run), side: run.until ? tag('Waits', 'warn') : at >= 0 && run.episodes.length > 1 && `${at + 1} of ${run.episodes.length}`,
+      facts: [run.until && ['Why', [run.why, sub(`Tries again at ${when(run.until, true)}`)]], ...about(run), saving && ['Also now', `${saving}: reading the video`], queue],
+      acts: run.until ? (run.kind === 'review' ? goTo('Decide myself', run.title) : tryNow()) : [['online', 'subhd'].includes(run.kind) && hold(!progress.held), run.kind !== 'add' && skip(run.title)] };
+  };
+  if (unfolded && holding.has(showing)) return finished(holding.get(showing));
+  const run = progress.now.find(one => !one.until);
+  if (run) return running(run);
+  if (save && !still) return { key: 'save' + save.path, name: saving, version: save.version, part: save.percent, bar: steps(['Read video', 'Check language', 'Completed'], save.percent >= 99 ? 1 : 0, 'doing', save.percent),
+    side: save.percent !== null && save.percent < 99 && el('span', { className: 'part' }, `${Math.round(save.percent)}%`), facts: [['Subtitle', 'Built in'], queue], acts: pause(true) };
+  if (holding.size) return finished([...holding.values()].pop());
   if (progress.held) {
-    card('Paused', [waiting > 0 && `${amount(waiting, 'title')} ${waiting === 1 ? 'keeps its' : 'keep their'} place`, 'New imports are still searched'],
-      button('Resume', does(() => call('api/hold', { on: false })), { key: 'hold', className: 'main' }));
-  } else if (!cards.length) {
-    if (!data.counts.videos) card('Getting to know your library first', ['This can take a few minutes']);
-    else if (waiting) card('Starts in a moment', [amount(waiting, 'title') + ' waiting']);
-    else card(found.unsearched.length ? 'Nothing to do right now' : 'Everything is searched', [data.options.search_new ? 'New videos start by themselves' : 'Searching by itself is switched off in Settings']);
+    const { stopped } = progress;
+    return stopped ? { key: 'held', dot: 'warn', name: nameOf(stopped), version: stopped.version, bar: stages({ ...stopped, paused: true }), side: tag('Paused', 'warn'), facts: [...about({ ...stopped, paused: true }), queue], acts: [hold(false), skip(stopped.title)] }
+      : { key: 'held', dot: 'warn', name: 'Searching is paused', side: tag('Paused', 'warn'), facts: [['Still on', 'New imports are searched as usual']], acts: hold(false) };
   }
-  return cards;
+  if (still) return { key: 'still', dot: 'warn', name: 'Reading videos is paused', side: tag('Paused', 'warn'), facts: [still.stopped && ['Why', still.stopped], ['Waits', 'Searching, until this goes on'], queue], acts: pause(false) };
+  return progress.now.length ? running(progress.now[0]) : null;
 }
 
-const READING = 'finding out when people talk';  // how the library calls the work that belongs to the stage Timing
-function drawLibrary(data) {  // the other work on the library, only while there is some
-  const cards = [], card = (name, details, act, bar) => cards.push(el('div', { className: 'card' }, el('div', { className: 'line' },
-    el('div', { className: 'grow' }, el('div', { className: 'name' }, name), sub(details)), act), bar));
-  const pause = on => button(on ? 'Pause' : 'Resume', does(() => call('api/pause', { on })), { key: 'pause' });
-  for (const library of data.library) {
-    if (!library.working) { card('The library is not being worked on', ['Restart the container if this stays'], tag('Problem', 'bad')); continue; }
-    if (library.paused) { card(library.stopped || 'Reading videos is paused', ['Searching waits too'], pause(false)); continue; }
-    for (const job of library.now.filter(one => one.what !== READING)) {
-      const slow = job.worker === 'slow';
-      card((job.worker !== 'scan' && job.name) || 'Library', [large(job.what), slow && library.waiting > 0 && `${library.waiting} more waiting`], slow && pause(true),
-        el('div', { className: 'track', key: job.worker }, el('div')));
-    }
-  }
-  return cards;
+function drawWork(data) {
+  const now = doing(data);
+  work.hidden = !now;
+  if (!now) { showing = worked = ''; unfolded = false; return; }
+  showing = now.key;
+  const flip = () => { unfolded = !unfolded; worked = ''; drawWork(data); };
+  const strip = el('div', { className: 'strip', onclick: event => { if (!event.target.closest('a, button')) flip(); } }, el('span', { className: `dot ${now.dot || ''}` }),
+    el('div', { className: 'what' }, el('span', { className: 'name' }, now.name), now.version && el('span', { className: 'kind' }, now.version)), el('div', { className: 'side' }, now.side || ''),
+    el('button', { type: 'button', className: 'tip-button', key: 'unfold', 'aria-expanded': String(unfolded), 'aria-label': unfolded ? 'Hide details' : 'Show details', onclick: flip }, el('i', { className: 'tip' })), now.bar);
+  const more = unfolded && el('div', { className: 'more' }, el('dl', {}, now.facts.filter(Boolean).map(([label, value]) => [el('dt', {}, label), el('dd', {}, value)])), el('div', { className: 'acts' }, now.acts));
+  const looks = [now.key, unfolded, strip, more].map(one => (one instanceof Node ? one.outerHTML.replace(/--part:\s*[\d.]+%/g, '').replace(/>\d+%</g, '><') : one)).join('|');
+  if (looks !== worked) { worked = looks; fill(work, [strip, more]); return; }
+  const part = work.querySelector('.part'), line = work.querySelector('.steps .doing');  // only the percentage changed, so buttons stay as they are
+  if (part && now.part !== null && now.part !== undefined) { part.textContent = `${Math.round(now.part)}%`; if (line) line.style.setProperty('--part', `${now.part}%`); }
 }
+new ResizeObserver(() => document.documentElement.style.setProperty('--work', `${work.offsetHeight}px`)).observe(work);
 
-function fold(key, name, content) {
-  return el('details', { className: 'fold', open: opened.has(key), ontoggle: event => { if (event.target.open) opened.add(key); else opened.delete(key); } }, el('summary', { key: 'fold' + key }, el('span', {}, name)), content);
-}
-
-function drawCompleted({ done }) {
-  const first = done.runs, oldest = first.length ? first[first.length - 1].ended : 0;
-  for (const run of completed.values()) if (run.ended >= oldest) completed.delete(run.id);  // it may have been taken back
-  for (const run of first) completed.set(run.id, run);
-  const held = new Set([...holding.values()].map(({ run }) => run.id)), list = [...completed.values()].sort((a, b) => b.ended - a.ended);
-  return fold('completed', `Recently added (${done.count})`, [
-    list.filter(run => !held.has(run.id)).map(run => {
-      const link = el('a', { className: 'name', href: titleLink(run.title), key: 'done' + run.id }, run.name), head = [el('span', { className: 'grow' }, link, ' ', el('span', { className: 'sub' }, run.about)), el('span', { className: 'sub' }, when(run.ended, true))];
-      if (!narrow.matches) return el('div', { className: 'one' }, el('div', { className: 'line' }, head), drawStages(run));
-      const key = 'done' + run.id;  // upright bars are long, so on a phone each opens on its own
-      return el('details', { className: 'one', open: opened.has(key), ontoggle: event => { if (event.target.open) opened.add(key); else opened.delete(key); } }, el('summary', { key: 'open' + run.id }, head), drawStages(run));
-    }),
-    list.length < done.count && el('div', { className: 'line' }, button('Show older', does(async () => {
-      for (const run of (await call('api/runs?before=' + list[list.length - 1].ended)).runs) completed.set(run.id, run);
-    }), { className: 'plain', key: 'older' })),
-  ]);
-}
-
+// --- overview ---------------------------------------------------------------------------------
 // The search in the library. Its field and results stay the same elements, so that typing isn't disturbed when the page is drawn again.
 const hits = el('div', { className: 'hits' }), finder = el('input', { type: 'search', className: 'find', placeholder: 'Search your movies and shows', 'aria-label': 'Search your movies and shows',
   autocomplete: 'off', spellcheck: false, key: 'finder', oninput: () => { clearTimeout(typing); typing = setTimeout(findTitles, 200); } });
+const seek = el('label', { className: 'seek' }, finder);
+seek.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.7 12.7 17 17"/></svg>');
 let typing = 0;
 
 async function findTitles() {
-  const words = finder.value.trim();
+  const words = finder.value.trim(), fresh = document.querySelector('#fresh');
+  if (fresh) fresh.hidden = Boolean(words);
   if (!words) { hits.replaceChildren(); return; }
   try {
     const { titles, more } = await call('api/library?q=' + encodeURIComponent(words));
@@ -304,22 +332,39 @@ async function findTitles() {
   } catch (error) { hits.replaceChildren(sub(error instanceof TypeError ? "The app doesn't answer" : error.message)); }
 }
 
-function drawProgress(data) {
-  if (finder.value.trim()) findTitles();
-  const { progress } = data, found = sorted(data), few = 8;
-  const now = drawNow(data, found), number = (name, value, look) => el(look ? 'a' : 'div', { className: 'tile' + (look && value ? ' act' : ''), ...(look ? { href: '#/choose', key: 'tile' } : {}) }, el('div', { className: 'sub' }, name), el('b', {}, value));
-  const all = new Map([...data.choose, ...data.hand.titles, ...data.missing].map(title => [title.id, title]));
-  const waiting = progress.waiting.map(id => all.get(id)).filter(Boolean), list = opened.has('allwaiting') ? waiting : waiting.slice(0, few);
+const day = at => {
+  const date = new Date(at * 1000), ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at * 1000).setHours(0, 0, 0, 0)) / 86400000);
+  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(ago > 300 ? { year: 'numeric' } : {}) });
+};
+
+function standing(entry, data, found) {  // how a new video is getting on
+  const has = list => list.find(title => title.id === entry.id);
+  if (entry.good === entry.total) return tag('Has Chinese', 'ok');
+  if (has(found.skipped)) return tag('Skipped');
+  if (data.progress.now.some(run => run.title === entry.id)) return tag('Searching', 'blue');
+  if (data.progress.waiting.includes(entry.id)) return tag('Waiting');
+  const asks = has([...found.choose, ...found.unsure, ...found.replace, ...found.get, ...found.refused]);
+  if (asks) return tag(!asks.film && (asks.doubts || []).length ? `${asks.doubts.length} need action` : 'Need action', 'warn');
+  return has(found.lost) ? tag('Not found') : entry.good ? tag(`${entry.good} of ${entry.total}`) : tag('Waiting');
+}
+
+function drawHome(data) {
+  const { progress, have, newest } = data, found = sorted(data), few = 10, all = opened.has('allnew'), words = Boolean(finder.value.trim());
+  if (words) findTitles();
+  const saving = data.library.some(library => library.now.some(job => job.kind === 'save')), broken = data.library.some(library => !library.working);
+  const number = (name, value, page, look) => el(page ? 'a' : 'div', page ? { href: page, key: 'number' + name } : {}, el('span', {}, name), el('b', { className: look && value ? 'amber' : '' }, value));
+  const share = (name, done, total) => el('div', { className: 'big' }, el('span', {}, name), el('b', {}, done, ' ', el('small', {}, `/ ${total}`)), el('div', { className: 'meter' }, el('i', { style: `width:${total ? 100 * done / total : 0}%` })));
   return [
-    el('div', { className: 'tiles four' }, number('Waiting', progress.waiting.length), number('In progress', progress.now.length), number('Need action', found.action, true),
-      el('div', { className: 'tile wide' }, el('div', { className: 'sub' }, 'Completed'), el('div', { className: 'have' },
-        el('div', {}, el('b', {}, data.have.films_done), sub(`of ${amount(data.have.films, 'movie')}`)), el('div', {}, el('b', {}, data.have.episodes_done), sub(`of ${amount(data.have.episodes, 'episode')}`))))),
-    finder, hits, now, drawLibrary(data),
-    waiting.length > 0 && fold('waiting', `Waiting (${progress.waiting.length})`, [
-      list.map(title => row(named(title), titleLink(title.id), [title.version, !title.film && !title.episodes && (title.count === title.total ? `all ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`)], skip(title.id))),
-      waiting.length > few && el('div', { className: 'line' }, button(opened.has('allwaiting') ? 'Show fewer' : `Show all ${waiting.length}`,
-        () => { if (!opened.delete('allwaiting')) opened.add('allwaiting'); refresh(true); }, { className: 'plain', key: 'allwaiting' }))]),
-    progress.done.count > 0 && drawCompleted(progress),
+    el('div', { className: 'sum' }, number('Need action', found.action, '#/choose', true), number('In progress', progress.now.length + (saving ? 1 : 0)), number('Waiting', progress.waiting.length), number('Skipped', found.skipped.length, '#/skipped'),
+      share('Movies', have.films_done, have.films), share('Episodes', have.episodes_done, have.episodes)),
+    broken && el('div', { className: 'card notice' }, 'The library is not being worked on', sub('Restart the container if this stays')),
+    !data.counts.videos && el('div', { className: 'card notice' }, 'Getting to know your library first', sub('This can take a few minutes')),
+    !data.options.search_new && el('div', { className: 'card notice' }, 'New videos are not searched by themselves', sub('You can switch that on in Settings')),
+    seek, hits,
+    el('div', { id: 'fresh', hidden: words }, el('h3', {}, 'New in your library'), el('div', { className: 'rows fresh' }, newest.length ? (all ? newest : newest.slice(0, few)).map(entry =>
+      el('a', { className: 'new', href: titleLink(entry.id), key: `new${entry.id}@${entry.at}` }, el('time', {}, day(entry.at)), el('span', { className: 't' }, entry.name + (entry.episodes ? ` · ${entry.episodes}` : ''), ' ', el('span', { className: 'kind' }, entry.version)),
+        standing(entry, data, found))) : sub('Movies and episodes that you add from now on are listed here'),
+    newest.length > few && el('div', { className: 'line' }, button(all ? 'Show fewer' : 'Show more', () => { if (!opened.delete('allnew')) opened.add('allnew'); refresh(true); }, { className: 'plain', key: 'allnew' })))),
   ];
 }
 
@@ -332,30 +377,51 @@ function drawAction(data) {
   const section = (name, words, content) => [el('h3', {}, name), words && el('p', { className: 'sub intro' }, words), content];
   const short = (key, list, draw) => el('div', { className: 'rows hand' }, (opened.has(key) ? list : list.slice(0, few)).map(draw), list.length > few && el('div', { className: 'line' },
     button(opened.has(key) ? 'Show fewer' : `Show all ${list.length}`, () => { if (!opened.delete(key)) opened.add(key); refresh(true); }, { className: 'plain', key })));
-  if (!found.action && !data.unread.length && !data.hand.dropped.length) return [el('h3', {}, 'Need action'), rows([], 'Nothing right now.')];
-  const both = new Set(found.replace.filter(title => found.get.includes(title)).map(title => title.id)), shut = until > 0 && found.get.some(title => (title.offers || []).length);
+  // a title that only waits for a decision doesn't need another subtitle
+  const decided = title => !((title.doubts || []).length && title.doubts.length >= title.count);
+  const replace = found.replace.filter(decided), get = found.get.filter(decided), files = drawFiles(data, found), problems = data.events.filter(event => event.tone === 'bad' && data.progress.clock - event.at < 86400);
+  const both = new Set(replace.filter(title => get.includes(title)).map(title => title.id)), shut = until > 0 && get.some(title => (title.offers || []).length);
   return [
-    found.replace.length > 0 && section('Replace the video', 'Other episodes of the same season have Traditional Chinese inside the video. Search for these episodes in Sonarr (Interactive Search) and take the release named here. The app saves the Chinese after the import.',
-      short('allreplace', found.replace, title => drawReplace(title, both.has(title.id)))),
-    found.get.length > 0 && section(found.replace.length ? 'Or get a subtitle' : 'Get a subtitle', 'Found on a site that only lets people download. Open the page, download, and drop the file below as it is.', [
+    !found.action && !files && !data.unread.length && !problems.length && [el('h3', {}, 'Need action'), rows([], 'Nothing right now.')],
+    found.unsure.length + found.choose.length > 0 && section('Your choice', '', short('allchoice', [...found.unsure, ...found.choose], drawChoice)),
+    replace.length > 0 && section('Replace the video', 'Other episodes of the same season have Traditional Chinese inside the video. Search for these episodes in Sonarr (Interactive Search) and take the release named here. The app saves the Chinese after the import.',
+      short('allreplace', replace, title => drawReplace(title, both.has(title.id)))),
+    get.length > 0 && section(replace.length ? 'Or get a subtitle' : 'Get a subtitle', 'Found on a site that only lets people download. Open the page, download, and drop the file below as it is.', [
       shut && el('div', { className: 'line intro' }, el('div', { className: 'grow' }, sub(why, `Tries again by itself at ${when(until, true)}`)), tryNow()),
-      short('allget', found.get, drawGet)]),
-    (found.get.length > 0 || data.hand.dropped.length > 0) && drawDrop(data),
+      short('allget', get, drawGet)]),
+    drawDrop(),
+    files && section('Files that need a look', '', files),
     found.refused.length > 0 && section('Found, but nothing fits', 'Downloads were checked and refused. Look at them, or skip the title.',
       short('allrefused', found.refused, title => row(named(title), titleLink(title.id), [title.version, title.note], goTo('Look', title.id), skip(title.id)))),
-    found.unsure.length > 0 && section("The AI couldn't decide", '', short('allunsure', found.unsure, title => row(named(title), titleLink(title.id), [title.version, title.undecided], goTo('Compare', title.id)))),
-    found.choose.length > 0 && section('Choose a subtitle', '', rows(found.choose.map(title => row(named(title), titleLink(title.id), [title.version, title.why],
-      title.found ? tag(`${title.found} found`, 'warn') : tag('Nothing found yet'), goTo('Choose', title.id))))),
     data.labels.length > 0 && section('Which Chinese is this?', '', rows(labelRows(data.labels))),
     found.unsaved > 0 && section('Ready to be saved from the video', '', rows([row(amount(found.unsaved, 'video'), '', ['Has a built-in subtitle without a file next to it. New imports are done by themselves'],
       button('Save them', does(async () => { await call('api/save', {}); return 'Added to the work list'; }), { key: 'save' }))])),
     data.unread.length > 0 && section("Can't be read", '', rows(data.unread.map(video => row(video.name, '', [video.why])))),
+    problems.length > 0 && section('Went wrong in the last day', '', rows(problems.map(event => row(event.name, event.title && titleLink(event.title), [event.text, when(event.at, true)])))),
   ];
+}
+
+function drawChoice(title) {  // one block for a season, with only the episodes that need a decision
+  const few = 6, doubts = title.doubts || [], key = 'doubts' + title.id, list = opened.has(key) ? doubts : doubts.slice(0, few), short = why => large(why.replace(/^It (?=mostly)/, ''));
+  return el('div', { className: 'block', 'data-title': title.id }, el('div', { className: 'line' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'choice' + title.id }, doubts.length && !title.film ? title.name : named(title)),
+    sub(title.version, !title.film && doubts.length > 0 && `${amount(doubts.length, 'episode')} to choose`, title.why)), goTo(doubts.length ? 'Compare' : 'Choose', title.id)),
+  title.film ? doubts.slice(0, 1).map(one => sub(short(one.why))) : list.map(one => el('div', { className: 'sub' }, el('b', {}, one.name), ` · ${short(one.why)}`)),
+  doubts.length > few && !title.film && button(opened.has(key) ? 'Show fewer' : `Show all ${doubts.length}`, () => { if (!opened.delete(key)) opened.add(key); refresh(true); }, { className: 'plain', key }));
+}
+
+function drawFiles(data, found) {  // the files of the last day that the app couldn't use, those for one title together
+  const told = new Set([...found.unsure, ...found.choose, ...found.refused].map(title => title.id)), groups = new Map();
+  for (const one of data.hand.dropped) {
+    if (['added', 'busy'].includes(one.state) || one.state === 'look' && told.has(one.title)) continue;
+    const key = one.title ? `${one.title} ${one.text}` : one.id;
+    groups.set(key, [...(groups.get(key) || []), one]);
+  }
+  return groups.size > 0 && rows([...groups.values()].map(([one, ...more]) => drawDropped(one, data, more.length + 1)));
 }
 
 function drawReplace(title, both) {
   const { other } = title, group = made => made.group || 'a release without a group in its name', groups = other.good.flatMap((made, n) => [n > 0 && ' or ', el('b', {}, made.group)]);
-  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'replace' + title.id }, named(title)),
+  return el('div', { className: 'line wrap', 'data-title': title.id }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'replace' + title.id }, named(title)),
     sub(`You have ${other.now.map(group).join(' and ')}`, other.now[0].version),
     el('div', { className: 'sub' }, 'Look for ', groups, both && ' · a subtitle is listed below too')),
   other.link && site('Open in Sonarr', other.link, { className: 'button', key: 'sonarr' + title.id, 'aria-label': `Open ${title.name} in Sonarr` }), skip(title.id));
@@ -365,7 +431,7 @@ function drawGet(title) {
   const r3 = title.offers || [], hd = title.hd.links || [], first = r3[0], more = [...r3.slice(1).map(offer => [offer, `r3sub, ${offer.about}`]), ...(first ? hd.map(link => [link, `SubHD, ${link.title}`]) : []),
     ...(title.hd.more || []).map(link => [link, ['SubHD', link.label].filter(Boolean).join(', ')])], open = 'more' + title.id, many = !first && hd.length > 4;  // these get a line of their own
   const go = (text, address, details) => site(text, address, { className: 'button', key: address, title: details, 'aria-label': `${text}: ${title.name}` });
-  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'get' + title.id }, named(title)),
+  return el('div', { className: 'line wrap', 'data-title': title.id }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'get' + title.id }, named(title)),
     sub(!title.film && !title.episodes && (first || !/^\d+ of/.test(title.hd.about)) && `${amount(title.count, 'episode')} without Chinese`, first ? first.about : title.hd.about),
     many && el('div', { className: 'buttons' }, hd.map(link => go(link.label, link.address, link.title))),
     more.length > 0 && el('details', { open: opened.has(open), ontoggle: event => { if (event.target.open) opened.add(open); else opened.delete(open); } }, el('summary', { key: open }, amount(more.length, 'other')),
@@ -373,11 +439,7 @@ function drawGet(title) {
   first ? go('Open on r3sub', first.address, first.title) : !many && hd.map(link => go(link.label, link.address, link.title)));
 }
 
-function drawDrop(data) {
-  const { dropped } = data.hand;
-  return [dropBox('Drop all your downloads here, or click to choose', 'The app finds out which title each file is for. zip, rar, 7z, sup, srt or ass', dropAll, true),
-    dropped.length > 0 && [el('h3', {}, 'Just dropped'), el('div', { className: 'rows' }, dropped.map(one => drawDropped(one, data)))]];
-}
+const drawDrop = () => el('div', { className: 'dropping' }, dropBox('Drop all your downloads here, or click to choose', 'The app finds out which title each file is for. zip, rar, 7z, sup, srt or ass', dropAll, true));
 
 // --- not found, and skipped -------------------------------------------------------------------
 const place = title => [title.version, !title.film && !title.episodes && (title.count === title.total ? `all ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`)];
@@ -390,10 +452,10 @@ function drawLost(data) {
   return [
     lost.length > 0 && [el('h3', {}, `Nothing on r3sub${subhd ? ' or SubHD' : ''}`), el('div', { className: 'rows' }, lost.map(title => row(named(title), titleLink(title.id),
       [...place(title), !(title.hd || {}).at && subhd && 'SubHD not searched yet', title.again > 0 && `next try ${when(title.again)}`], !subhd && search('SubHD', title, large2), search('Zimuku', title, large2), r3sub && again(title, 'Search again'), skip(title.id)))),
-    drawDrop(data)],
+    drawDrop()],
     unsearched.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Not searched yet'), r3sub && unsearched.length > 1 && button(`Search all ${unsearched.length}`, does(async () => {
       await searchFor(unsearched);
-      return 'Searching. You can follow it under Overview';
+      return 'Searching. You can follow it in the bar below';
     }), { key: 'all' })), rows(unsearched.map(title => row(named(title), titleLink(title.id), place(title), r3sub && again(title, 'Search'), skip(title.id))))],
     !lost.length && !unsearched.length && [el('h3', {}, 'Not found'), rows([], 'Nothing here.')],
   ];
@@ -403,13 +465,12 @@ function drawSkipped(data) {
   const { skipped } = sorted(data);
   return [el('h3', {}, 'Skipped by you'), rows(skipped.map(title => row(named(title), titleLink(title.id), place(title), search('SubHD', title, large2), search('Zimuku', title, large2), data.options.r3sub && again(title, 'Search'))),
     'Nothing here. Titles you skip are not searched or counted any more.'),
-  skipped.length > 0 && [drawDrop(data), el('p', { className: 'sub', style: 'margin-top:10px' }, 'A file you drop is used for a skipped title too. Search takes the title off this list.')]];
+  skipped.length > 0 && [drawDrop(), el('p', { className: 'sub', style: 'margin-top:10px' }, 'A file you drop is used for a skipped title too. Search takes the title off this list.')]];
 }
 
-function drawDropped(one, data) {
+function drawDropped(one, data, files) {
   const all = [...data.hand.titles, ...data.choose, ...data.missing].sort((a, b) => a.name.localeCompare(b.name));
-  return row(one.name, one.title && titleLink(one.title), [one.text],
-    { added: tag('Added', 'ok'), busy: tag('Checking'), problem: tag("Can't be used", 'bad') }[one.state] || '',
+  return row(one.name, one.title && titleLink(one.title), [files > 1 && amount(files, 'file'), one.text], one.state === 'problem' ? tag("Can't be used", 'bad') : '',
     one.state === 'look' ? [tag('Not added', 'warn'), button('Look', () => { location.hash = titleLink(one.title); }, { key: `look${one.id}-${one.title}` })] : '',
     one.state === 'ask' ? el('select', { 'aria-label': 'What is this file for?', key: 'for' + one.id, onchange: async event => {
       try { await call('api/assign', { drop: one.id, title: Number(event.target.value) }); } catch (error) { say(error.message); }
@@ -438,18 +499,6 @@ function dropBox(text, more, send, many) {
   box.ondragleave = () => box.classList.remove('over');
   box.ondrop = event => { event.preventDefault(); box.classList.remove('over'); send([...event.dataTransfer.files]); };
   return box;
-}
-
-function showProgress(data) {
-  for (const library of data.library) {
-    for (const job of library.now) {
-      const bar = page.querySelector(`.track[data-key="${CSS.escape(job.worker)}"]`);
-      if (bar) {
-        bar.classList.toggle('unknown', job.percent === null && !library.paused);
-        bar.firstChild.style.width = job.percent === null ? '' : job.percent + '%';
-      }
-    }
-  }
 }
 
 const labelRows = videos => videos.map(video => row(video.name, '',
@@ -693,7 +742,7 @@ const AI_STATES = {
 function drawHistory(data) {
   const by = entry => (entry.who === 'you' ? 'chosen by you' : entry.who === 'the words' ? 'by its words' : 'read by ' + entry.who);
   const change = track => `Track ${track.number}: ${track.old ? `"${track.old}" → ` : ''}"${track.new}"`;
-  const open = data.labels.filter(entry => ['waiting', 'failed'].includes(entry.state)), done = data.labels.filter(entry => !open.includes(entry));
+  const open = data.labels.filter(entry => ['waiting', 'failed'].includes(entry.state));
   const waiting = [
     ...open.map(entry => {
       const failed = entry.state === 'failed';
@@ -703,22 +752,40 @@ function drawHistory(data) {
     }),
     ...data.reading.map(name => row(name, '', [`Has a Chinese track without a clear label. The AI can't look at it now (${(AI_STATES[data.ai] || [data.ai])[0].toLowerCase()}), so it is tried again later`], tag('Waiting', 'warn'))),
   ];
-  const undo = entry => button('Undo', does(async () => {
-    await call('api/undo', { path: entry.path, label: entry.id });
-    return 'The old label is back';
-  }), { key: 'undo' + entry.id });
-  const look = entry => button('Look', () => { location.hash = `#/label/${encodeURIComponent(entry.path)}`; }, { key: 'look' + entry.id });
-  const finished = [
-    ...done.map(entry => [entry.at, () => row(entry.name, '', entry.state === 'unsure' ? [entry.tracks.map(track => `Track ${track.number}`).join(', '), "the AI couldn't tell which Chinese it is", when(entry.at)]
-      : [...entry.tracks.map(change), by(entry), when(entry.at)],
-      tag({ unsure: 'Left as it is', done: 'Label changed', undone: 'Undone', old: 'Replaced since' }[entry.state], entry.state === 'done' ? 'ok' : ''), entry.state === 'done' ? undo(entry) : ['unsure', 'undone'].includes(entry.state) && look(entry))]),
-    ...data.added.map(entry => [entry.at, () => row(entry.name, '', [entry.source.startsWith('cleaned up') ? 'Chinese ' + entry.source : ['Chinese added', entry.source], when(entry.at)], tag(entry.state === 'done' ? (entry.source.startsWith('cleaned up') ? 'Cleaned up' : 'Added') : 'Undone', entry.state === 'done' ? 'ok' : ''),
-      entry.state === 'done' && button('Undo', does(async () => { await call('api/remove', { path: entry.path, placed: entry.id }); return 'Taken back. What was there before is in place again'; }), { key: 'remove' + entry.id }))]),
-    ...data.events.map(event => [event.at, () => row(event.name, event.title && titleLink(event.title), [event.text, when(event.at)],
-      tag({ ok: 'Saved', warn: 'Partly done', bad: 'Problem' }[event.tone], event.tone === 'ok' ? '' : event.tone))]),
-  ].sort((a, b) => b[0] - a[0]).slice(0, 150).map(([, make]) => make());
-  return [waiting.length > 0 && [el('h3', { style: 'margin-top:0' }, 'Waiting'), rows(waiting)],
-    el('h3', waiting.length ? {} : { style: 'margin-top:0' }, 'Done'), rows(finished, 'Nothing yet.')];
+  // one block for what was done to a title on one day
+  const blocks = new Map(), put = (entry, kind, words, undo) => {
+    const key = `${day(entry.at)} ${entry.title || entry.heading} ${kind}`, block = blocks.get(key);
+    if (block) block.list.push({ ...entry, words, undo });
+    else blocks.set(key, { key, kind, at: entry.at, title: entry.title, name: entry.heading, list: [{ ...entry, words, undo }] });
+  };
+  const source = text => {  // the name of a file is no news, but where it came from is
+    const file = /^.+\.(?:srt|ass|ssa|sup|zip|rar|7z)(?:, (.*))?$/i.exec(text);
+    return file ? ['Your file', ...(file[1] || '').split(', ')].filter(Boolean) : text.split(', ');
+  };
+  const undo = (path, given, message) => does(async () => { await call(path, given); return message; });
+  const newest = new Set();  // one that was replaced later comes back when the later one is undone
+  for (const entry of data.added.filter(one => one.state === 'done')) {
+    const clean = entry.source.startsWith('cleaned up');
+    if (newest.has(entry.path)) continue;
+    newest.add(entry.path);
+    put(entry, clean ? 'clean' : 'added', clean ? [large(entry.source.replace(/^cleaned up:? ?/, '')) || 'Marks left out'] : source(entry.source), undo('api/remove', { path: entry.path, placed: entry.id }, 'Taken back. What was there before is in place again'));
+  }
+  for (const entry of data.labels.filter(one => one.state === 'done')) put(entry, 'label', [...entry.tracks.map(change), by(entry)], undo('api/undo', { path: entry.path, label: entry.id }, 'The old label is back'));
+  for (const event of data.events.filter(one => SAVED.test(one.text))) put({ at: event.at, title: event.title, heading: event.name, episode: '' }, 'built in', [event.text.split(' · ')[0]]);
+  const list = [...blocks.values()].sort((a, b) => b.at - a.at), few = 40, shown = opened.has('allhistory') ? list : list.slice(0, few), days = new Map();
+  for (const block of shown) days.set(day(block.at), [...(days.get(day(block.at)) || []), block]);
+  const time = at => new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const drawBlock = ({ key, kind, at, title, name, list: parts }) => {
+    const many = parts.length > 1, same = parts[0].words.filter(word => parts.every(one => one.words.includes(word))), sorted = [...parts].sort((a, b) => (a.episode || a.name || '').localeCompare(b.episode || b.name || ''));
+    const back = (one, n) => one.undo && button('Undo', one.undo, { className: 'small', key: `undo${key}${n}`, 'aria-label': `Undo ${one.episode || name}` });
+    return el('details', { className: 'past', 'data-title': title || '', open: opened.has(key), ontoggle: event => { if (event.target.open) opened.add(key); else opened.delete(key); } },
+      el('summary', { key: 'past' + key }, el('time', {}, time(at)), el('span', { className: 't' }, name + (!many && parts[0].episode ? ` · ${parts[0].episode}` : '')),
+        kind === 'clean' ? tag('Cleaned up', 'blue') : kind === 'label' ? tag('Label corrected') : tag(many ? `${parts.length} added` : 'Added', 'ok'), el('i', { className: 'tip' })),
+      el('div', { className: 'in' }, sub(same), many ? el('div', { className: 'undos' }, sorted.map((one, n) => el('div', { title: one.source || '' }, el('span', {}, one.episode || one.name), back(one, n)))) : back(parts[0], 0)));
+  };
+  return [waiting.length > 0 && [el('h3', {}, 'Waiting'), rows(waiting)], !list.length && [el('h3', {}, 'History'), rows([], 'Nothing yet.')],
+    [...days].map(([name, some]) => [el('h3', {}, name), el('div', { className: 'rows' }, some.map(drawBlock))]),
+    list.length > few && button(shown.length < list.length ? 'Show older' : 'Show fewer', () => { if (!opened.delete('allhistory')) opened.add('allhistory'); refresh(true); }, { className: 'plain', key: 'allhistory' })];
 }
 
 // --- settings ---------------------------------------------------------------------------------
@@ -841,6 +908,7 @@ function drawAI(ai) {
 }
 
 addEventListener('hashchange', open);
-narrow.addEventListener('change', () => refresh(true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !views[route()[0]].once) refresh(); });
+setInterval(keepUp, 2000);
+keepUp();
 open();

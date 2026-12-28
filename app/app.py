@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS accepted(server TEXT, path TEXT, problem TEXT, PRIMAR
 CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, name TEXT, about TEXT, ended REAL DEFAULT 0, state TEXT DEFAULT 'open',
-    stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0);
+    stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0, paths TEXT DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS arrivals(server TEXT, path TEXT, at REAL, PRIMARY KEY(server, path));
 """
 Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched hd")
 Video = collections.namedtuple("Video", "path stamp zh problem")
@@ -234,6 +235,8 @@ class App:
                 self.store.write("UPDATE titles SET searched = 1 WHERE note != '' OR seen != '{}' OR offer NOT IN ('', '{}') OR tries > 0 OR again > 0")
         if "hd" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN hd TEXT DEFAULT ''")
+        if "paths" not in [column[1] for column in self.store.read("PRAGMA table_info(runs)")]:
+            self.store.write("ALTER TABLE runs ADD COLUMN paths TEXT DEFAULT '[]'")
         # links from before the list of files was looked at may lead to a file from Hong Kong
         self.store.write("UPDATE titles SET hd = '' WHERE hd LIKE '%\"links\": [{%' AND hd NOT LIKE '%\"checked\"%'")
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
@@ -363,6 +366,9 @@ class App:
             self.store.write("INSERT OR REPLACE INTO accepted VALUES(?, ?, ?)", server, path, row["problem"])
         if message.get("was"):  # only a label changed, so everything that is known about this video stays true
             self.restamp(server, path, message["was"], row["stamp"])
+        if row and not self.store.one("SELECT 1 FROM videos WHERE server = ? AND (path = ? OR stamp != '' AND stamp = ?)", server, path, row["stamp"]) and self.store.one(
+                "SELECT 1 FROM videos WHERE server = ?", server):
+            self.store.write("INSERT OR IGNORE INTO arrivals VALUES(?, ?, ?)", server, path, time.time())
         title = self.remember(server, row) if row else None
         if kind == "scan" and ok:
             self.library(server, message["videos"])
@@ -438,8 +444,37 @@ class App:
         self.store.write("DELETE FROM videos WHERE server = ?", server)
         for row in rows:
             title = self.remember(server, row, before.get(row["path"], ("", "")))
+            if before and row["path"] not in before and (not row["stamp"] or row["stamp"] not in known):
+                self.store.write("INSERT OR IGNORE INTO arrivals VALUES(?, ?, ?)", server, row["path"], time.time())
             if before and row["stamp"] not in known and not row["zh"] and not row["unsaved"]:
                 self.arrived(title)
+
+    def job_words(self, server, job):
+        """What the page says about a video whose built-in subtitles are being saved."""
+        if job.get("kind") != "save" or not job["path"]:
+            return {}
+        title = self.title(self.title_id(server, job["path"]))
+        return {"title": title.id, "heading": self.heading(title), "episode": short(job["path"]).rsplit(" ", 1)[-1] if title.season >= 0 else "", "version": version(job["path"])}
+
+    def newest(self, most=40):
+        """What was added to the library lately, newest first. Episodes of a season that came within a day are one entry."""
+        found, last = [], {}
+        for at, title, path, zh in self.store.read("SELECT a.at, v.title, v.path, v.zh FROM arrivals a JOIN videos v ON v.server = a.server AND v.path = a.path "
+                                                   "ORDER BY a.at DESC, v.path LIMIT 600"):
+            entry = last.get(title)
+            if not entry or entry["at"] - at > 86400:
+                if len(found) == most:
+                    break
+                entry = last[title] = {"id": title, "at": at, "paths": [], "good": 0}
+                found.append(entry)
+            entry["paths"].append(path)
+            entry["good"] += zh in ("file", "inside")
+        for entry in found:
+            title, paths = self.title(entry["id"]), entry.pop("paths")
+            part = title.season >= 0 and len(paths) < self.store.one("SELECT count(*) FROM videos WHERE title = ?", title.id)[0]
+            entry.update(name=self.heading(title), version=version(paths[0]), total=len(paths), film=title.season < 0,
+                         episodes=(short(paths[0]).rsplit(" ", 1)[-1] if len(paths) == 1 else spans(paths)) if part else "")
+        return found
 
     def arrived(self, title):
         """A new video has no Chinese: search now, and a few times more in the next two weeks."""
@@ -645,21 +680,41 @@ class App:
             self.finish(title)
 
     # --- the stages of a title, for the page ----------------------------------------------------
-    def open_run(self, title, fresh):
-        """Remember how a title gets on. fresh: from the first stage, otherwise it goes on where it was."""
+    def open_run(self, title, fresh, paths=None):
+        """Remember how a title gets on. fresh: from the first stage, otherwise it goes on where it was. paths: the videos that it is about."""
         with self.store.together():
-            row, count = self.store.one("SELECT id, state FROM runs WHERE title = ? ORDER BY id DESC LIMIT 1", title), len(self.wanted(title))
+            row, count = self.store.one("SELECT id, state, added, paths FROM runs WHERE title = ? ORDER BY id DESC LIMIT 1", title), len(self.wanted(title))
             if not row or row[1] == "done":
-                row = [self.store.write("INSERT INTO runs(title) VALUES(?)", title)]
+                row = [self.store.write("INSERT INTO runs(title) VALUES(?)", title), "", 0, "[]"]
                 fresh = True
+            going = row[1] == "open"  # episodes may come one by one
+            added, before = (row[2], json.loads(row[3])) if going else (0, [])
+            paths = sorted({*before, *(paths or (self.meant_for(title) if fresh or not before else []))})
+            count += added
             found = self.title(title)
             about = " · ".join(filter(None, (self.version_of(title), "" if found.season < 0 else amount(count, "episode"))))
-            self.store.write("UPDATE runs SET state = 'open', ended = 0, name = ?, about = ?, wanted = ?, added = 0 WHERE id = ?", self.heading(found), about, count, row[0])
+            self.store.write("UPDATE runs SET state = 'open', ended = 0, name = ?, about = ?, wanted = ?, added = ?, paths = ? WHERE id = ?",
+                             self.heading(found), about, count, added, json.dumps(paths), row[0])
             if fresh:
                 self.store.write("UPDATE runs SET stage = 'search', steps = '{}' WHERE id = ?", row[0])
 
+    def meant_for(self, title):
+        """The videos that are looked for now: all that need Chinese, or only those that the files of the user are for."""
+        paths, season, inside = [v.path for v in self.wanted(title)], self.title(title).season, set()
+        if season >= 0:
+            for ref, in self.store.read("SELECT ref FROM tasks WHERE title = ? AND kind = 'upload'", title):
+                inside |= {episode_of(f["name"], season) for f in self.unpacked(json.loads(ref)["folder"]) or []}
+        return [path for path in paths if episode_of(path.rsplit("/", 1)[-1]) in inside] or paths if None not in inside else paths
+
+    def looks_at(self, path):
+        """Which episode is worked on now, for the page."""
+        if self.working:
+            self.working = {**self.working, "path": path}
+
     def mark(self, title, stage, text=None):
         """A title reached a stage, or is through with it if there is a text. What came after it belongs to an earlier download."""
+        if stage in ("search", "download"):
+            self.looks_at("")
         with self.store.together():
             row = self.store.one("SELECT id, steps FROM runs WHERE title = ? AND state = 'open'", title)
             if row:
@@ -675,6 +730,8 @@ class App:
                 return
             ident, stage, steps, count, added = row
             steps, now = json.loads(steps), time.time()
+            if added and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind IN ('upload', 'own', 'review')", title):
+                return  # there are files for more episodes
             if added:
                 steps["done"] = {"text": f"{added} of {amount(count, 'episode')}" if added < count else "", "at": now}
                 state = stage = "done"
@@ -691,8 +748,20 @@ class App:
 
     def undecided(self, title, rows=None, paths=None):
         """Why the user has to look at what was found although an AI decides: it isn't sure, or the timing leaves a doubt. Empty if there is nothing to decide."""
+        return next((why for _, _, why in self.doubts(title, rows, paths)), "")
+
+    def doubtful(self, title, rows=None, paths=None):
+        """{path: why the user has to look at it}, by the best file for each."""
+        found = {}
+        for path, share, why in self.doubts(title, rows, paths):
+            if path not in found or share > found[path][0]:
+                found[path] = share, why
+        return {path: found[path][1] for path in sorted(found)}
+
+    def doubts(self, title, rows=None, paths=None):
+        """Every doubt, as (path, how much of the timing matches, why)."""
         if self.judge_is() != "ai":
-            return ""
+            return
         paths = {v.path for v in self.wanted(title)} if paths is None else paths
         rows = [json.loads(row) for row, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)] if rows is None else rows
         # each episode by itself: one file of a pack may be wrong or right whatever the others are, and so may the release of one video
@@ -700,16 +769,17 @@ class App:
             review = result.get("review")
             if path not in paths or not (self.usable(result) or result.get("mostly")) or (review and not review.get("unsure") and not (result.get("mostly") and review["ok"])):
                 continue
+            share = result.get("good", 0) / max(1, result.get("points", 1))
             if result.get("mostly"):
-                return f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The AI {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
-            if review:
-                return f"The AI isn't sure: {review['why']}"
-            if result["verdict"] == "unsure":
-                return "Only the sound could be compared, and it gave no clear answer"
-            gap = long_gap(result["missing"], result.get("until") or result["ends"])
-            if gap:
-                return f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}"
-        return ""
+                yield path, share, f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The AI {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
+            elif review:
+                yield path, share, f"The AI isn't sure: {review['why']}"
+            elif result["verdict"] == "unsure":
+                yield path, share, "Only the sound could be compared, and it gave no clear answer"
+            else:
+                gap = long_gap(result["missing"], result.get("until") or result["ends"])
+                if gap:
+                    yield path, share, f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}"
 
     def other_release(self, title):
         """For a season: which releases of other episodes have Traditional Chinese inside, unlike those of the episodes without it. None if there are none."""
@@ -738,6 +808,22 @@ class App:
         speed, shift = good[0]["speed"], good[0]["shift"]
         return "Speed corrected" if abs(speed - 1) > 0.0005 else f"Moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}" if abs(shift) >= 0.05 else "Fits"
 
+    def episodes_in(self, title, current, run=0):
+        """What the page shows about the episodes of a run, by default the one that is open. look: ok, now, look for one that the user has to decide about, or empty."""
+        row = self.store.one("SELECT paths, added, state FROM runs WHERE id = ?" if run else "SELECT paths, added, state FROM runs WHERE title = ? AND state = 'open'", run or title)
+        paths, added, state = (json.loads(row[0]), *row[1:]) if row else ([], 0, "open")
+        lacking = {v.path for v in self.wanted(title)}
+        rows = [json.loads(results) for results, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)]
+        doubts, found = self.doubtful(title, rows, lacking), []
+        for path in paths:
+            results = [results[path] for results in rows if path in results]
+            good = path not in lacking or state == "open" and any(self.sure(r) and self.hopeful(r) for r in results)
+            asks = path in doubts and (state != "open" or any(r.get("review") for r in results))
+            found.append({"name": short(path).rsplit(" ", 1)[-1], "look": "now" if path == current else "ok" if good else "look" if asks else ""})
+        film = self.title(title).season < 0
+        return {"episodes": [] if film else found, "added": added, "asks": sum(one["look"] == "look" for one in found), "film": film,
+                "version": version(current or (paths[0] if paths else "")) or self.version_of(title), "episode": "" if film or not current else short(current).rsplit(" ", 1)[-1]}
+
     def runs(self, before=0, most=20):
         """What was completed, newest first."""
         return [self.run_row(row) for row in self.store.read(
@@ -753,7 +839,10 @@ class App:
         tasks = [row for row in self.store.read("SELECT title, kind, after FROM tasks WHERE title > 0 ORDER BY kind = 'online', after >= 0, id")
                  if not (row[1] == "online" and shut and row[2] >= shut or row[1] == "subhd" and row[2] > now)]
         working = self.working if self.working and self.working["id"] else None
-        going = {working["id"]: {"what": working["what"], "kind": working["kind"]}} if working else {}
+        going = {working["id"]: {"what": working["what"], "kind": working["kind"], "path": working.get("path", ""), "nth": working.get("nth", 0)}} if working else {}
+        reading = [(name, job["path"]) for name, info in self.servers.items() for job in info["state"]["now"] if job.get("kind") == "reference"]
+        if working and not going[working["id"]]["path"]:
+            going[working["id"]]["path"] = next((path for name, path in reading if self.title_id(name, path) == working["id"]), "")
         for title, kind, after in tasks:
             if kind == "review" and title not in going:
                 going[title] = {"what": "", "kind": kind, **({"until": after, "why": "The AI doesn't answer"} if after > now else {})}
@@ -769,10 +858,16 @@ class App:
             found = self.title(title)
             if found:
                 run = runs.get(title) or {"id": 0, "title": title, "name": self.heading(found), "about": self.version_of(title), "ended": 0, "state": "open", "stage": "search", "steps": {}}
-                shown.append({**run, **more, "redo": bool(found.redo)})
+                shown.append({**run, **self.episodes_in(title, more.pop("path", "")), **more, "redo": bool(found.redo)})
+        waiting = list(dict.fromkeys(title for title, _, _ in tasks if title not in going))
+        stopped = next((title for title in waiting if title in runs), next(iter(waiting), None)) if held and not shown else None
+        if stopped and self.title(stopped):  # where it goes on
+            run = runs.get(stopped) or {"id": 0, "title": stopped, "name": self.heading(self.title(stopped)), "about": self.version_of(stopped), "ended": 0, "state": "open", "stage": "search", "steps": {}}
+            stopped = {**run, **self.episodes_in(stopped, "")}
         ended = [self.run_row(row) for row in self.store.read(
             "SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state != 'open' ORDER BY ended DESC LIMIT 4")]
-        return {"clock": now, "waiting": list(dict.fromkeys(title for title, _, _ in tasks if title not in going)), "now": shown, "ended": ended, "held": held,
+        ended = [{**run, **self.episodes_in(run["title"], "", run["id"])} if run["ended"] > now - 60 and self.title(run["title"]) else run for run in ended]
+        return {"clock": now, "waiting": waiting, "now": shown, "ended": ended, "held": held, "stopped": stopped or None,
                 "done": {"count": self.store.one("SELECT count(*) FROM runs WHERE state = 'done'")[0], "runs": self.runs(most=5)}}
 
     def say(self, what):
@@ -889,9 +984,10 @@ class App:
         episodes = [episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted]
         tried = fitting = compared = 0
         odd, left = None, []
-        for result in fresh[:LOOKS]:
+        for nth, result in enumerate(fresh[:LOOKS], 1):
             if tried >= MOST or fitting >= ENOUGH:
                 break
+            self.working = self.working and {**self.working, "nth": nth}
             folder, files, failed = "r3-" + result["id"], [], False
             self.mark(title.id, "download")
             try:
@@ -954,13 +1050,16 @@ class App:
         compared = bool(self.choices(title.id))  # then the page keeps showing how far those downloads came
         if not compared:
             self.mark(title.id, "search")
-        found = {}
+        found, numbers = {}, {episode_of(path.rsplit("/", 1)[-1]) for path in lacking} if title.season >= 0 else set()
+
+        def enough():
+            return any(r["episode"] is None for r in found.values()) or bool(found) and {episode[1] for episode in numbers if episode} <= {r["episode"] for r in found.values()}
         for query in dict.fromkeys((self.by_hand(title), *([variants(title.name)[-1]] if title.season > 0 else []))):
             for number in range(1, HD_PAGES + 1):
                 self.say("searching SubHD")
                 results, more = self.hd.search(query, number)
                 found.update({r["id"]: r for r in results if suitable(r) and self.meant(title, r)})
-                if found or not more:
+                if enough() or not more:
                     break
             if found:
                 break
@@ -1068,6 +1167,7 @@ class App:
         episodes = {v.path: episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted}
         inside = {episode_of(f["name"], season) if season is not None else None for f in files}
         for path, reference in self.references(title, [v for v in wanted if episodes[v.path] in inside and (season is None or episodes[v.path])]).items():
+            self.looks_at(path)
             best = best_for(place, files, reference, episodes[path], season)
             if best:
                 results[path] = best
@@ -1130,9 +1230,9 @@ class App:
 
     # --- files that the user downloaded, for any title ------------------------------------------
     def lacking(self):
-        """The titles that need Chinese, those that the user was asked to download something for first."""
+        """The titles that need Chinese, those that the user was asked to download something for first. Of a season, more episodes may come while one is being saved."""
         found = [Title(*row) for row in self.store.read(
-            "SELECT * FROM titles WHERE state != 'saving' AND id IN (SELECT title FROM videos WHERE stamp != '' AND (zh = '' OR zh = 'file' AND problem != '')) OR redo ORDER BY id")]
+            "SELECT * FROM titles WHERE (state != 'saving' OR season >= 0) AND id IN (SELECT title FROM videos WHERE stamp != '' AND (zh = '' OR zh = 'file' AND problem != '')) OR redo ORDER BY id")]
         return sorted(found, key=lambda title: (not json.loads(title.offer or "{}").get("found"), title.state != "none"))
 
     def drop(self, name, raw):
@@ -1176,7 +1276,7 @@ class App:
         """What became of the files that were dropped in the last day, newest first: a row for each title."""
         rows = []
         for ident, name, folder, titles, problem in self.store.read(
-                "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? ORDER BY id DESC LIMIT 20", time.time() - 86400):
+                "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? ORDER BY id DESC LIMIT 100", time.time() - 86400):
             row = {"id": ident, "name": name, "title": 0, "text": problem, "state": "problem"}
             if json.loads(titles):
                 for title in filter(self.title, json.loads(titles)):
@@ -1232,11 +1332,13 @@ class App:
         if used and ident in self.adding.values():
             return {**found, "text": "Saving it next to the video"}
         done = [r for r in used if r["path"] not in wanted]
+        episodes = {episode_of(f["name"], title.season) for f in self.unpacked(folder) or []} if title.season >= 0 else set()
+        lacking = {episode_of(path.rsplit("/", 1)[-1]) for path in wanted} if title.season >= 0 else set()
         if done:
             words = [KINDS[done[0]["kind"]], self.change_words(done[0]) if title.season < 0 else f"for {amount(len(done), 'episode')}",
                      "checked by the AI" if all((r.get("review") or {}).get("ok") for r in done) else ""]
             return {**found, "text": " · ".join(filter(None, words)), "state": "added"}
-        if not wanted:
+        if not wanted or results and not {r["path"] for r in results} & wanted or episodes - {None} and None not in episodes and not episodes & lacking:
             return {**found, "text": "Chinese is in place here", "state": "added"}
         if any(self.sure(r) and self.hopeful(r) for r in results) and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", ident):
             return {**found, "text": "The AI checks it next" if self.ai.state == "connected" else "It waits until the AI can check it"}
@@ -1304,8 +1406,10 @@ class App:
                     self.inspect(title, ident, video.path)
         self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
         with self.store.together():  # otherwise the first could be in place before the second is noted
+            still = {video.path for video in self.wanted(title.id)}  # an episode may have got its subtitle while the AI read the others
             for ident, paths in chosen.items():
-                self.use(ident, paths)
+                if paths & still:
+                    self.use(ident, paths & still)
         if sum(map(len, chosen.values())) == len(wanted):
             return ""
         return f"The AI checked {amount(refused, 'subtitle')} and wasn't convinced" if refused else "Nothing fits without doubt" if not title.note or title.note.startswith("Found something") else title.note
@@ -1317,6 +1421,7 @@ class App:
         name += f" ({title.year})" if title.year else ""
         name += f", season {episode[0]}, episode {episode[1]}" if title.season >= 0 and episode else ""
         ok, why = None, "the lines couldn't be read"
+        self.looks_at(path)
         for turn in range(REVIEWS):
             self.say(f"the AI reads {short(path)}")
             views = [self.preview(ident, path, 2 * turn + more) for more in (0, 1)]
@@ -1374,7 +1479,7 @@ class App:
             raise Unusable("this one doesn't fit your version" if title.season < 0 else "no episode clearly fits, so choose them one by one")
         with self.store.together():  # so that no answer is handled before all of these are noted
             if not self.store.one("SELECT 1 FROM runs WHERE title = ? AND state = 'open'", title.id):
-                self.open_run(title.id, False)
+                self.open_run(title.id, False, list(chosen))
             agreed = all((r.get("review") or {}).get("ok") for r in chosen.values())
             alone = self.working and self.working["id"] == title.id and self.judge_is() == "timing"
             kinds = "/".join(sorted({KINDS[r["kind"]] for r in chosen.values()}))
@@ -1482,7 +1587,13 @@ class App:
 
     def history(self, labels):
         """What was done to the library: label changes, and subtitles that were saved."""
-        rows, added = ([{**entry, "name": short(entry["path"])} for entry in labels[part]] for part in ("labels", "added"))
+        names = {title: name for title, name in ((row[0], self.heading(Title(*row))) for row in self.store.read("SELECT * FROM titles"))}
+        titles = {path: title for title, path in self.store.read("SELECT title, path FROM videos")}
+
+        def about(path):  # the video may be gone
+            title, name = titles.get(path, 0), short(path)
+            return {"name": name, "title": title, "heading": names.get(title, name), "episode": name.rsplit(" ", 1)[-1] if title_of(path)[1] >= 0 else ""}
+        rows, added = ([{**entry, **about(entry["path"])} for entry in labels[part]] for part in ("labels", "added"))
         return {"labels": rows, "added": added, "reading": [short(path) for path in labels["reading"]], "ai": self.ai.state,
                 "events": [event for event in self.latest(60) if not event["text"].startswith(("Label", "Chinese added"))]}
 
@@ -1554,7 +1665,9 @@ class App:
                     "No Chinese" if title.season < 0 else f"{amount(lacking[title.id], 'episode')} without Chinese")
                 choose.append(entry)
             elif (lacking[title.id] or bad) and title.state != "saving":
-                entry.update(undecided=self.undecided(title.id, compared[title.id], paths[title.id]) if title.state != "skipped" else "", searched=bool(title.searched), again=title.again,
+                doubts = self.doubtful(title.id, compared[title.id], paths[title.id]) if title.state != "skipped" else {}
+                entry.update(undecided=self.undecided(title.id, compared[title.id], paths[title.id]) if doubts else "", searched=bool(title.searched), again=title.again,
+                             doubts=[{"name": "" if title.season < 0 else short(path).rsplit(" ", 1)[-1], "why": why} for path, why in doubts.items()],
                              other=self.other_release(title.id) if title.searched and title.state != "skipped" else None,
                              refused=self.refused(title), hd=json.loads(title.hd or "{}") if title.state != "skipped" else {})
                 entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
@@ -1567,19 +1680,21 @@ class App:
         unread = [{"server": server, "name": short(path), "why": problem} for server, path, problem in
                   read("SELECT server, path, problem FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
         unsaved, paused = dict(read("SELECT server, count(*) FROM videos WHERE unsaved > 0 GROUP BY server")), self.store.setting("paused", [])
-        films, ready, episodes, done = self.store.one("SELECT sum(path LIKE 'movies/%'), sum(path LIKE 'movies/%' AND zh IN ('file', 'inside')), sum(path LIKE 'tv/%'), "
-                                                      "sum(path LIKE 'tv/%' AND zh IN ('file', 'inside')) FROM videos")
+        # what the user skipped isn't missing
+        films, ready, episodes, done = self.store.one(
+            "SELECT sum(film), sum(film AND good), sum(NOT film), sum(NOT film AND good) FROM (SELECT v.path LIKE 'movies/%' film, v.zh IN ('file', 'inside') good, t.state "
+            "FROM videos v JOIN titles t ON t.id = v.title) WHERE good OR state != 'skipped'")
         return {"have": {"films": films or 0, "films_done": ready or 0, "episodes": episodes or 0, "episodes_done": done or 0},
                 "counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
                 "name": self.name,
                 "library": [{"working": self.connected(name), "paused": name in paused,
                              "unsaved": unsaved.get(name, 0), **info["state"],
-                             "now": [{**job, "name": short(job["path"]) if job["path"] else ""} for job in info["state"]["now"]]}
+                             "now": [{**job, "name": short(job["path"]) if job["path"] else "", **self.job_words(name, job)} for job in info["state"]["now"]]}
                             for name, info in sorted(self.servers.items())],
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
-                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "progress": self.progress(shut, quiet), "events": self.latest(15)}
+                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "progress": self.progress(shut, quiet), "events": self.latest(15), "newest": self.newest()}
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""

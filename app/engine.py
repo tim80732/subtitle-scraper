@@ -756,7 +756,7 @@ class Engine:
             entry["tracks"].append({"number": number, "old": labels.words(json.loads(old)) if old else "", "new": labels.NAMES[kind][0] if kind in labels.NAMES else ""})
         asleep = [path for ident, path in self.store.read("SELECT id, path FROM jobs WHERE kind = 'identify' ORDER BY path") if self.later.get(ident, 0) > time.time()]
         placed = [dict(zip(("id", "path", "source", "at", "state"), row)) for row in
-                  self.store.read("SELECT id, path, source, at, state FROM placed ORDER BY at DESC LIMIT 100")]
+                  self.store.read("SELECT id, path, source, at, state FROM placed ORDER BY at DESC LIMIT 300")]
         return {"labels": list(found.values()), "added": placed, "reading": list(dict.fromkeys(asleep)) if self.ai.state != "connected" else []}
 
     # --- doing the work -------------------------------------------------------------------------
@@ -816,7 +816,7 @@ class Engine:
 
     def do(self, which, ident, kind, path, body):
         body = json.loads(body)
-        self.now[which] = {"worker": which, "path": path, "what": self.WORK[which][kind], "percent": None, "job": ident}
+        self.now[which] = {"worker": which, "kind": kind, "path": path, "what": self.WORK[which][kind], "percent": None, "job": ident}
         message = {"kind": kind, "path": path, "re": body.get("id"), "about": body.get("about"), "ok": True}
         try:
             if which in ("slow", "scan"):
