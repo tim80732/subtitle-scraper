@@ -840,7 +840,7 @@ class App:
         self.mark(title.id, "search", f"{len(suitable)} found" if fresh else "Nothing new" if suitable else "Nothing found")
         season = title.season if title.season >= 0 else None
         episodes = [episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted]
-        tried = fitting = 0
+        tried = fitting = compared = 0
         odd, left = None, []
         for result in fresh[:LOOKS]:
             if tried >= MOST or fitting >= ENOUGH:
@@ -872,6 +872,7 @@ class App:
                          "address": f"https://r3sub.com/show.php?id={result['id']}", "sure": result["languages"] == ["繁"]}
                 self.mark(title.id, "download", self.offered(result)["about"])
                 each = self.judge_each(title, wanted, folder, files, about["sure"])
+                compared += bool(each)
                 fitting += any(sum(r["verdict"] == "fits" and not r["missing"] for r in results.values()) == len(wanted) for results in each)
                 self.candidate(title, "r3sub", folder, about, each)
             if not failed:  # otherwise the next search tries it again
@@ -883,8 +884,10 @@ class App:
             raise ByHand(shut)
         if self.failed and len(self.failed) == len(wanted):
             return "The video couldn't be read, so nothing could be compared"
-        if tried:
-            return f"{amount(tried, 'download')} checked, nothing fits"
+        if compared:
+            return f"{amount(compared, 'download')} checked, nothing fits"
+        if tried:  # a film with the name of the show, or other episodes
+            return "r3sub only has something else with this name"
         if odd:
             raise odd
         if not found:
