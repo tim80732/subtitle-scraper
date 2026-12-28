@@ -233,7 +233,8 @@ function stages(run) {
 }
 
 const MARKS = { ok: ['✓', 'done'], look: ['!', 'needs you'], now: ['', 'now'], '': ['', 'not yet'] };
-const episodeList = run => el('ul', { className: 'epl' }, run.episodes.map(one => el('li', { className: 'e-' + (one.look === 'now' && run.paused ? 'stop' : one.look || 'none') },
+const across = count => Math.max(4, Math.ceil(count / Math.ceil(count / 6)));  // even lines of six at most, fewer if the window is narrow
+const episodeList = run => el('ul', { className: 'epl', style: `--across:${across(run.episodes.length)}` }, run.episodes.map(one => el('li', { className: 'e-' + (one.look === 'now' && run.paused ? 'stop' : one.look || 'none') },
   el('i', { 'aria-hidden': 'true' }, MARKS[one.look][0]), one.look === 'look' ? el('a', { href: '#/choose', key: 'ep' + one.name, title: 'Show it in Need action', onclick: event => { event.preventDefault(); fold(); jump('#/choose', run.title); } }, one.name) : one.name,
   el('span', { className: 'hide' }, ` ${MARKS[one.look][1]}`))));
 const fold = () => { unfolded = false; };
@@ -379,7 +380,7 @@ function drawAction(data) {
     button(opened.has(key) ? 'Show fewer' : `Show all ${list.length}`, () => { if (!opened.delete(key)) opened.add(key); refresh(true); }, { className: 'plain', key })));
   // a title that only waits for a decision doesn't need another subtitle
   const decided = title => !((title.doubts || []).length && title.doubts.length >= title.count);
-  const replace = found.replace.filter(decided), get = found.get.filter(decided), files = drawFiles(data, found), problems = data.events.filter(event => event.tone === 'bad' && data.progress.clock - event.at < 86400);
+  const replace = found.replace.filter(decided), get = found.get.filter(decided), files = drawFiles(data, found), problems = data.events.filter(event => event.tone === 'bad' && event.at > Math.max(data.seen, data.progress.clock - 86400));
   const both = new Set(replace.filter(title => get.includes(title)).map(title => title.id)), shut = until > 0 && get.some(title => (title.offers || []).length);
   return [
     !found.action && !files && !data.unread.length && !problems.length && [el('h3', {}, 'Need action'), rows([], 'Nothing right now.')],
@@ -397,7 +398,8 @@ function drawAction(data) {
     found.unsaved > 0 && section('Ready to be saved from the video', '', rows([row(amount(found.unsaved, 'video'), '', ['Has a built-in subtitle without a file next to it. New imports are done by themselves'],
       button('Save them', does(async () => { await call('api/save', {}); return 'Added to the work list'; }), { key: 'save' }))])),
     data.unread.length > 0 && section("Can't be read", '', rows(data.unread.map(video => row(video.name, '', [video.why])))),
-    problems.length > 0 && section('Went wrong in the last day', '', rows(problems.map(event => row(event.name, event.title && titleLink(event.title), [event.text, when(event.at, true)])))),
+    problems.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Went wrong in the last day'), button('Remove', does(() => call('api/dismiss', {})), { key: 'seen', 'aria-label': 'Remove these messages' })),
+      rows(problems.map(event => row(event.name, event.title && titleLink(event.title), [event.text, when(event.at, true)])))],
   ];
 }
 
@@ -416,7 +418,7 @@ function drawFiles(data, found) {  // the files of the last day that the app cou
     const key = one.title ? `${one.title} ${one.text}` : one.id;
     groups.set(key, [...(groups.get(key) || []), one]);
   }
-  return groups.size > 0 && rows([...groups.values()].map(([one, ...more]) => drawDropped(one, data, more.length + 1)));
+  return groups.size > 0 && rows([...groups.values()].map(same => drawDropped(same[0], data, same)));
 }
 
 function drawReplace(title, both) {
@@ -468,14 +470,15 @@ function drawSkipped(data) {
   skipped.length > 0 && [drawDrop(), el('p', { className: 'sub', style: 'margin-top:10px' }, 'A file you drop is used for a skipped title too. Search takes the title off this list.')]];
 }
 
-function drawDropped(one, data, files) {
+function drawDropped(one, data, same) {
   const all = [...data.hand.titles, ...data.choose, ...data.missing].sort((a, b) => a.name.localeCompare(b.name));
-  return row(one.name, one.title && titleLink(one.title), [files > 1 && amount(files, 'file'), one.text], one.state === 'problem' ? tag("Can't be used", 'bad') : '',
+  return row(one.name, one.title && titleLink(one.title), [same.length > 1 && amount(same.length, 'file'), one.text], one.state === 'problem' ? tag("Can't be used", 'bad') : '',
     one.state === 'look' ? [tag('Not added', 'warn'), button('Look', () => { location.hash = titleLink(one.title); }, { key: `look${one.id}-${one.title}` })] : '',
     one.state === 'ask' ? el('select', { 'aria-label': 'What is this file for?', key: 'for' + one.id, onchange: async event => {
       try { await call('api/assign', { drop: one.id, title: Number(event.target.value) }); } catch (error) { say(error.message); }
       refresh(true);
-    } }, el('option', { value: '' }, 'What is this for?'), all.map(title => el('option', { value: title.id }, title.name))) : '');
+    } }, el('option', { value: '' }, 'What is this for?'), all.map(title => el('option', { value: title.id }, title.name))) : '',
+    button('Remove', does(() => call('api/dismiss', { drops: same.map(file => file.id) })), { key: 'dismiss' + one.id, 'aria-label': `Remove ${one.name} from this list` }));
 }
 
 async function dropAll(files) {

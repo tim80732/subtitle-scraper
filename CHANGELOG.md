@@ -13,8 +13,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   **Find subtitle** works for every title. If it has Chinese already, that stays until you choose another.
 - **Clean up** takes adverts and marks out of a subtitle you already have, and turns ASS into SRT. Words and timing stay, and
   it can be undone. Type "clean" in the search to see where there is something to clean up.
-- **Need action** only has what needs you, with one block for a season. **History** has one line for each title, by day; open
-  it to undo an episode.
+- **Need action** only has what needs you, with one block for a season. Files that couldn't be used and messages about problems
+  can be removed from it. **History** has one line for each title, by day; open it to undo an episode.
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
 - Every episode of a season pack has its own line with its own result, Look and Use. The button for several episodes only
   takes those whose timing clearly fits; before, it took unclear ones as well.

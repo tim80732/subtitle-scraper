@@ -170,6 +170,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"videos": app.use(int(given["candidate"]), str(given["path"]) if given.get("path") else None)}
         elif path == "/api/assign":
             app.assign(int(given["drop"]), int(given["title"]))
+        elif path == "/api/dismiss":
+            app.dismiss([int(ident) for ident in given.get("drops", [])])
         elif path == "/api/skip":
             app.skip(int(given["title"]))
         elif path == "/api/label":

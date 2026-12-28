@@ -136,7 +136,7 @@ time { color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
 .go { display: block; width: fit-content; color: inherit; text-decoration: none; }
 .go + .go { margin-top: 5px; }
 .go:hover { text-decoration: underline; }
-.epl { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 104px)); gap: 7px 10px; }
+.epl { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(max(78px, calc((100% - (var(--across) - 1) * 10px) / var(--across))), 1fr)); gap: 7px 10px; }
 .epl li { position: relative; display: flex; align-items: center; gap: 8px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .epl i { flex: none; width: 14px; font-style: normal; font-weight: 700; text-align: center; line-height: 1; }
 .epl i:empty::before { content: ""; display: block; width: 8px; height: 8px; margin: auto; border-radius: 50%; border: 1.5px solid var(--edge); }
@@ -253,7 +253,6 @@ summary .grow { flex: 1; min-width: 0; }
   .more dl { width: 100%; grid-template-columns: 74px minmax(0, 1fr); }
   .more .acts { width: 100%; }
   .more .acts button { flex: 1; }
-  .epl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .moment.two { grid-template-columns: 1fr; }
   .rows > .line.wide { flex-wrap: wrap; }
   .rows > .line.wide > .grow { flex-basis: 100%; }

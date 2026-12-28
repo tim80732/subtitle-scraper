@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS refs(server TEXT, path TEXT, stamp TEXT, source TEXT,
 CREATE TABLE IF NOT EXISTS commands(id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, body TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, server TEXT, title INTEGER, name TEXT, text TEXT, tone TEXT);
 CREATE TABLE IF NOT EXISTS accepted(server TEXT, path TEXT, problem TEXT, PRIMARY KEY(server, path));
-CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '', gone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, name TEXT, about TEXT, ended REAL DEFAULT 0, state TEXT DEFAULT 'open',
     stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0, paths TEXT DEFAULT '[]');
@@ -237,6 +237,8 @@ class App:
             self.store.write("ALTER TABLE titles ADD COLUMN hd TEXT DEFAULT ''")
         if "paths" not in [column[1] for column in self.store.read("PRAGMA table_info(runs)")]:
             self.store.write("ALTER TABLE runs ADD COLUMN paths TEXT DEFAULT '[]'")
+        if "gone" not in [column[1] for column in self.store.read("PRAGMA table_info(drops)")]:
+            self.store.write("ALTER TABLE drops ADD COLUMN gone INTEGER DEFAULT 0")
         # links from before the list of files was looked at may lead to a file from Hong Kong
         self.store.write("UPDATE titles SET hd = '' WHERE hd LIKE '%\"links\": [{%' AND hd NOT LIKE '%\"checked\"%'")
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
@@ -1260,6 +1262,15 @@ class App:
             self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
             self.add_task(title, "upload", json.dumps({"folder": row[1], "name": row[0]}))
 
+    def dismiss(self, idents):
+        """The user has seen what became of these files. Without any: the messages about what went wrong."""
+        with self.store.together():
+            for ident in idents:
+                self.store.write("UPDATE drops SET gone = 1 WHERE id = ?", ident)
+                self.store.write("DELETE FROM tasks WHERE kind = 'sort' AND ref = ?", str(ident))
+        if not idents:
+            self.store.set("seen", time.time())
+
     def sort(self, ident):
         """Find the film for a dropped file by its timing, which is like a fingerprint."""
         name, folder = self.store.one("SELECT name, folder FROM drops WHERE id = ?", ident)
@@ -1276,7 +1287,7 @@ class App:
         """What became of the files that were dropped in the last day, newest first: a row for each title."""
         rows = []
         for ident, name, folder, titles, problem in self.store.read(
-                "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? ORDER BY id DESC LIMIT 100", time.time() - 86400):
+                "SELECT id, name, folder, titles, problem FROM drops WHERE at > ? AND (? OR NOT gone) ORDER BY id DESC LIMIT 100", time.time() - 86400, skipped):
             row = {"id": ident, "name": name, "title": 0, "text": problem, "state": "problem"}
             if json.loads(titles):
                 for title in filter(self.title, json.loads(titles)):
@@ -1694,7 +1705,7 @@ class App:
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
-                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "progress": self.progress(shut, quiet), "events": self.latest(15), "newest": self.newest()}
+                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""
