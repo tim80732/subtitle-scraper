@@ -155,6 +155,7 @@ function row(name, link, details, ...rest) {
 }
 const rows = (list, empty) => el('div', { className: 'rows' }, list.length ? list : el('div', { className: 'sub' }, empty));
 const titleLink = id => '#/choose/' + id;
+const named = title => title.name + (title.episodes ? ` · ${title.episodes}` : '');  // with the episodes, if it isn't the whole season
 const goTo = (text, id) => button(text, () => { location.hash = titleLink(id); }, { key: text + id });
 const large = text => text && text[0].toUpperCase() + text.slice(1);
 const skip = title => button('Skip', does(async () => { await call('api/skip', { title }); return 'Skipped. You find it under Skipped'; }), { key: 'skip' + title });
@@ -282,7 +283,7 @@ function drawProgress(data) {
     el('div', { className: 'tiles four' }, number('Waiting', progress.waiting.length), number('In progress', progress.now.length), number('Need action', found.action, true), number('Completed', progress.done.count)),
     now, drawLibrary(data),
     waiting.length > 0 && fold('waiting', `Waiting (${progress.waiting.length})`, [
-      list.map(title => row(title.name, titleLink(title.id), [title.version, !title.film && `${title.count} of ${amount(title.total, 'episode')}`], skip(title.id))),
+      list.map(title => row(named(title), titleLink(title.id), [title.version, !title.film && !title.episodes && (title.count === title.total ? `all ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`)], skip(title.id))),
       waiting.length > few && el('div', { className: 'line' }, button(opened.has('allwaiting') ? 'Show fewer' : `Show all ${waiting.length}`,
         () => { if (!opened.delete('allwaiting')) opened.add('allwaiting'); refresh(true); }, { className: 'plain', key: 'allwaiting' }))]),
     progress.done.count > 0 && drawCompleted(progress),
@@ -308,9 +309,9 @@ function drawAction(data) {
       short('allget', found.get, drawGet)]),
     (found.get.length > 0 || data.hand.dropped.length > 0) && drawDrop(data),
     found.refused.length > 0 && section('Found, but nothing fits', 'Downloads were checked and refused. Look at them, or skip the title.',
-      short('allrefused', found.refused, title => row(title.name, titleLink(title.id), [title.version, title.note], goTo('Look', title.id), skip(title.id)))),
-    found.unsure.length > 0 && section("The AI couldn't decide", '', short('allunsure', found.unsure, title => row(title.name, titleLink(title.id), [title.version, title.undecided], goTo('Compare', title.id)))),
-    found.choose.length > 0 && section('Choose a subtitle', '', rows(found.choose.map(title => row(title.name, titleLink(title.id), [title.version, title.why],
+      short('allrefused', found.refused, title => row(named(title), titleLink(title.id), [title.version, title.note], goTo('Look', title.id), skip(title.id)))),
+    found.unsure.length > 0 && section("The AI couldn't decide", '', short('allunsure', found.unsure, title => row(named(title), titleLink(title.id), [title.version, title.undecided], goTo('Compare', title.id)))),
+    found.choose.length > 0 && section('Choose a subtitle', '', rows(found.choose.map(title => row(named(title), titleLink(title.id), [title.version, title.why],
       title.found ? tag(`${title.found} found`, 'warn') : tag('Nothing found yet'), goTo('Choose', title.id))))),
     data.labels.length > 0 && section('Which Chinese is this?', '', rows(labelRows(data.labels))),
     found.unsaved > 0 && section('Ready to be saved from the video', '', rows([row(amount(found.unsaved, 'video'), '', ['Has a built-in subtitle without a file next to it. New imports are done by themselves'],
@@ -320,9 +321,9 @@ function drawAction(data) {
 }
 
 function drawReplace(title, both) {
-  const { other } = title, group = made => made.group || 'no group in the name', groups = other.good.flatMap((made, n) => [n > 0 && ' or ', el('b', {}, made.group)]);
-  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'replace' + title.id }, title.name),
-    sub(other.episodes, `you have ${other.now.map(group).join(' and ')}`, other.now[0].version),
+  const { other } = title, group = made => made.group || 'a release without a group in its name', groups = other.good.flatMap((made, n) => [n > 0 && ' or ', el('b', {}, made.group)]);
+  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'replace' + title.id }, named(title)),
+    sub(`You have ${other.now.map(group).join(' and ')}`, other.now[0].version),
     el('div', { className: 'sub' }, 'Look for ', groups, both && ' · a subtitle is listed below too')),
   other.link && site('Open in Sonarr', other.link, { className: 'button', key: 'sonarr' + title.id, 'aria-label': `Open ${title.name} in Sonarr` }), skip(title.id));
 }
@@ -331,8 +332,8 @@ function drawGet(title) {
   const r3 = title.offers || [], hd = title.hd.links || [], first = r3[0], more = [...r3.slice(1).map(offer => [offer, `r3sub, ${offer.about}`]), ...(first ? hd.map(link => [link, `SubHD, ${link.title}`]) : []),
     ...(title.hd.more || []).map(link => [link, ['SubHD', link.label].filter(Boolean).join(', ')])], open = 'more' + title.id, many = !first && hd.length > 4;  // these get a line of their own
   const go = (text, address, details) => site(text, address, { className: 'button', key: address, title: details, 'aria-label': `${text}: ${title.name}` });
-  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'get' + title.id }, title.name),
-    sub(!title.film && (first || !/^\d+ of/.test(title.hd.about)) && `${amount(title.count, 'episode')} without Chinese`, first ? first.about : title.hd.about),
+  return el('div', { className: 'line wrap' }, el('div', { className: 'grow' }, el('a', { className: 'name', href: titleLink(title.id), key: 'get' + title.id }, named(title)),
+    sub(!title.film && !title.episodes && (first || !/^\d+ of/.test(title.hd.about)) && `${amount(title.count, 'episode')} without Chinese`, first ? first.about : title.hd.about),
     many && el('div', { className: 'buttons' }, hd.map(link => go(link.label, link.address, link.title))),
     more.length > 0 && el('details', { open: opened.has(open), ontoggle: event => { if (event.target.open) opened.add(open); else opened.delete(open); } }, el('summary', { key: open }, amount(more.length, 'other')),
       more.map(([offer, text]) => el('div', { className: 'sub' }, site(text, offer.address, { key: 'm' + offer.address }), ' ', offer.title !== text && offer.title)))),
@@ -346,7 +347,7 @@ function drawDrop(data) {
 }
 
 // --- not found, and skipped -------------------------------------------------------------------
-const place = title => [title.version, !title.film && `${title.count} of ${amount(title.total, 'episode')}`];
+const place = title => [title.version, !title.film && !title.episodes && (title.count === title.total ? `all ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`)];
 const searchFor = titles => call('api/search', { titles: titles.map(title => title.id) });
 const again = (title, text) => button(text, does(async () => { await searchFor([title]); return 'It is searched next'; }), { key: 'search' + title.id });
 const large2 = { className: 'button' };
@@ -354,20 +355,20 @@ const large2 = { className: 'button' };
 function drawLost(data) {
   const { lost, unsearched } = sorted(data), { r3sub, subhd } = data.options;
   return [
-    lost.length > 0 && [el('h3', {}, `Nothing on r3sub${subhd ? ' or SubHD' : ''}`), el('div', { className: 'rows' }, lost.map(title => row(title.name, titleLink(title.id),
+    lost.length > 0 && [el('h3', {}, `Nothing on r3sub${subhd ? ' or SubHD' : ''}`), el('div', { className: 'rows' }, lost.map(title => row(named(title), titleLink(title.id),
       [...place(title), !(title.hd || {}).at && subhd && 'SubHD not searched yet', title.again > 0 && `next try ${when(title.again)}`], !subhd && search('SubHD', title, large2), search('Zimuku', title, large2), r3sub && again(title, 'Search again'), skip(title.id)))),
     drawDrop(data)],
     unsearched.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Not searched yet'), r3sub && unsearched.length > 1 && button(`Search all ${unsearched.length}`, does(async () => {
       await searchFor(unsearched);
       return 'Searching. You can follow it under Progress';
-    }), { key: 'all' })), rows(unsearched.map(title => row(title.name, titleLink(title.id), place(title), r3sub && again(title, 'Search'), skip(title.id))))],
+    }), { key: 'all' })), rows(unsearched.map(title => row(named(title), titleLink(title.id), place(title), r3sub && again(title, 'Search'), skip(title.id))))],
     !lost.length && !unsearched.length && [el('h3', {}, 'Not found'), rows([], 'Nothing here.')],
   ];
 }
 
 function drawSkipped(data) {
   const { skipped } = sorted(data);
-  return [el('h3', {}, 'Skipped by you'), rows(skipped.map(title => row(title.name, titleLink(title.id), place(title), search('SubHD', title, large2), search('Zimuku', title, large2), data.options.r3sub && again(title, 'Search'))),
+  return [el('h3', {}, 'Skipped by you'), rows(skipped.map(title => row(named(title), titleLink(title.id), place(title), search('SubHD', title, large2), search('Zimuku', title, large2), data.options.r3sub && again(title, 'Search'))),
     'Nothing here. Titles you skip are not searched or counted any more.'),
   skipped.length > 0 && [drawDrop(data), el('p', { className: 'sub', style: 'margin-top:10px' }, 'A file you drop is used for a skipped title too. Search takes the title off this list.')]];
 }

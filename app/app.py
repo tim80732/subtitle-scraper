@@ -1422,6 +1422,7 @@ class App:
                      "state": title.state, "note": title.note, "version": listed(versions[title.id]), "count": lacking[title.id], "total": total.get(title.id, 0), "film": title.season < 0}
             if not entry["total"]:
                 continue  # its videos are gone
+            entry["episodes"] = spans(paths[title.id]) if title.season >= 0 and len(paths[title.id]) < entry["total"] else ""  # empty: all of them
             bad = problems[title.id]
             if title.state not in ("skipped", "saving") and (bad and asked or title.redo or title.state == "choose" and lacking[title.id]):
                 entry["why"] = "You asked for another subtitle" if title.redo else bad[0] if len(bad) == 1 else (
