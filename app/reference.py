@@ -19,6 +19,7 @@ CODECS = {"S_TEXT/UTF8": "subrip", "S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_
 FEWEST = 40    # fewer lines than this can't be a full subtitle
 SAMPLES = 6    # pictures shown of a track without a clear label
 PLAIN = re.compile(r"<[^>]*>|\{[^}]*\}")  # italics and positions inside a line
+DESCRIBED = re.compile(r"descri|\bad\b", re.I)  # audio for the blind, where a narrator fills the pauses
 RATE = 5       # sound is measured this many times a second
 
 
@@ -281,16 +282,29 @@ def from_ffmpeg(path, run):
     return None
 
 
+def audio_track(path):
+    """(number, channels) of the audio track to listen to: English if there is one, otherwise the first. Channels are 0 without sound."""
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-of", "json", "-show_entries",
+                             "stream=channels:stream_tags=language,title:stream_disposition=comment,visual_impaired",
+                             "file:" + path], capture_output=True, timeout=300)
+    found = []
+    for n, s in enumerate(json.loads(result.stdout or b"{}").get("streams", [])):
+        tags, flags = {k.lower(): v for k, v in s.get("tags", {}).items()}, s.get("disposition", {})
+        title = tags.get("title", "")
+        talked_over = bool(flags.get("comment") or flags.get("visual_impaired") or COMMENTARY.search(title) or DESCRIBED.search(title))
+        channels = int(s.get("channels") or 0)
+        found.append((not channels, talked_over, classify(tags.get("language", ""), title) != "en", n, channels))
+    return min(found)[3:] if found else (0, 0)
+
+
 def from_sound(path, run):
     """Mark each fifth of a second as louder than its surroundings or not, mostly in the range of voices."""
     import numpy
-    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
-                             "-of", "csv=p=0", "file:" + path], capture_output=True, timeout=300)
-    channels = int(result.stdout.split()[0].strip(b",") or 0) if result.stdout.split() else 0
+    nth, channels = audio_track(path)
     if not channels:
         raise RuntimeError("the video has no sound to compare with")
     centre = "pan=mono|c0=FC," if channels >= 6 else ""  # surround sound keeps speech in the centre
-    raw = run(["-i", "file:" + path, "-map", "0:a:0", "-af", centre + "highpass=f=300,lowpass=f=3400",
+    raw = run(["-i", "file:" + path, "-map", f"0:a:{nth}", "-af", centre + "highpass=f=300,lowpass=f=3400",
                "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
     step = 8000 // RATE
     count = len(raw) // (2 * step)
