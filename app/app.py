@@ -653,8 +653,9 @@ class App:
         rows = [json.loads(row) for row, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)] if rows is None else rows
         for path, result, others in ((*item, results.values()) for results in rows for item in results.items()):
             review = result.get("review")
-            if result["verdict"] == "unsure" and 2 * sum(map(self.usable, others)) < len(others):
-                continue  # most episodes of this download clearly don't fit, so a vague one says nothing
+            verdicts = [other["verdict"] for other in others]
+            if result["verdict"] == "unsure" and "fits" not in verdicts and 2 * verdicts.count("unsure") < len(verdicts):
+                continue  # not one episode of this download fits and most clearly don't, so a vague one says nothing
             if path not in paths or not self.usable(result) or (review and not review.get("unsure")):
                 continue
             if review:

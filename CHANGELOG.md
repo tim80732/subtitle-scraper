@@ -7,7 +7,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
-- When most episodes of a download clearly don't fit, the vague ones no longer need your action.
+- When not one episode of a download fits and most clearly don't, the vague ones are no longer called undecided. The title
+  is still listed under "Found, but nothing fits".
 
 ## 1.2.0 — 2026-12-28
 
