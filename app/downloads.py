@@ -255,6 +255,15 @@ def notes_on(folder, item, labelled):
 ORDER = {"fits": 0, "unsure": 1, "other cut": 2, "no match": 3}
 
 
+def mostly_fits(result):
+    """Whether a file that doesn't clearly fit still may be right: at least half of its parts match, from start to end, and no part fits at another shift."""
+    states = [part["state"] for part in result["parts"] if part["state"] in ("match", "no", "shift")]
+    third = len(states) / 3
+    parts = [states[round(third * n):round(third * (n + 1))] for n in range(3)]
+    return (result["verdict"] == "no match" and len(states) >= 12 and states.count("match") * 2 >= len(states) and "shift" not in states
+            and all(part.count("match") >= 2 for part in parts))
+
+
 def best_for(folder, files, reference, wanted, season):
     """The file that fits one video best, as a dict with its timing, or None if there is nothing for this video.
 
@@ -271,6 +280,7 @@ def best_for(folder, files, reference, wanted, season):
         if not lines:
             continue
         result = {**compare(reference, lines), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
+        result["mostly"] = mostly_fits(result)
         del result["parts"]  # worked out again when someone wants to see them
         # of those that don't fit, the one that comes nearest, because the user may still want it
         near = 0 if ORDER[result["verdict"]] < 2 else -result["good"] / max(1, result["points"])

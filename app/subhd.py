@@ -1,4 +1,4 @@
-"""Finds subtitles on SubHD: only what its search page shows. The site asks programs to stay out of its download pages, so the
+"""Finds subtitles on SubHD: what its search page and the page of a subtitle show. The site asks programs to stay out of its download pages, so the
 download itself is left to the user. Slowly, one request at a time, and openly as this app.
 """
 import html
@@ -51,17 +51,32 @@ def parse_search(page):
 class SubHD:
     def __init__(self, pause=PAUSE):
         self.pause, self.last, self.lock, self.until = pause, 0.0, threading.Lock(), 0.0
+        self.known = {}  # {id: names of its files}
 
     def search(self, query, number=1):
         """(results, whether there are more pages). number: which page."""
+        page = self.page("/search/" + urllib.parse.quote(query, safe="") + (f"/{number}" if number > 1 else ""))
+        found = parse_search(page)
+        if found is None:
+            self.until = time.monotonic() + REST
+            raise Away("SubHD showed another page than its results")
+        return found, f'/{number + 1}">' in page
+
+    def files(self, ident):
+        """The names of the files in a download, as its page lists them. Empty if it doesn't."""
+        if ident not in self.known:
+            self.known[ident] = list(dict.fromkeys(html.unescape(name) for name in re.findall(r'data-filename="([^"]+)"', self.page(f"/a/{ident}"))))
+        return self.known[ident]
+
+    def page(self, path):
         with self.lock:
             if time.monotonic() < self.until:
                 raise Away("SubHD was asked too much, so it is left alone for some hours")
             time.sleep(max(0.0, self.last + self.pause - time.monotonic()))
             try:
-                request = urllib.request.Request(SITE + "/search/" + urllib.parse.quote(query, safe="") + (f"/{number}" if number > 1 else ""), headers={"User-Agent": AGENT, "Accept-Language": "zh-TW,zh;q=0.9"})
+                request = urllib.request.Request(SITE + path, headers={"User-Agent": AGENT, "Accept-Language": "zh-TW,zh;q=0.9"})
                 with urllib.request.urlopen(request, timeout=40) as answer:
-                    page = answer.read(4_000_000).decode("utf-8", "replace")
+                    return answer.read(4_000_000).decode("utf-8", "replace")
             except urllib.error.HTTPError as error:
                 if error.code in (403, 429, 503):  # it wants to see a person, or a break. Never try to get around that
                     self.until = time.monotonic() + REST
@@ -70,11 +85,6 @@ class SubHD:
                 raise Away("SubHD can't be reached") from None
             finally:
                 self.last = time.monotonic()
-        found = parse_search(page)
-        if found is None:
-            self.until = time.monotonic() + REST
-            raise Away("SubHD showed another page than its results")
-        return found, f'/{number + 1}">' in page
 
 
 def address(result):

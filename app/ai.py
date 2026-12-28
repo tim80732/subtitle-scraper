@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from tracks import ONLY_CANTONESE, ONLY_SIMPLIFIED, ONLY_TRADITIONAL
+from tracks import ONLY_CANTONESE, ONLY_SIMPLIFIED, ONLY_TRADITIONAL, TAIWANESE
 
 ASK = ("These pictures are lines from one subtitle track of a film. Copy the text of every picture exactly as it is written. Never convert between "
        "Traditional and Simplified Chinese. Then say what the track is: traditional (Traditional Chinese), cantonese (Traditional characters, but "
@@ -28,8 +28,9 @@ ALONE = ("You check whether a Chinese subtitle belongs to {name}. Below are line
 FORM = ("For every moment first copy the Chinese line exactly as it is written, without converting between Traditional and Simplified, then say in a few English "
         "words what it means, and only then judge. kind is what the Chinese lines are: "
         "traditional, cantonese (written in Cantonese), simplified, other or unsure. clean is false only if most lines are unreadable garble or advertising; "
-        "titles and credits are fine. "
-        'Answer only with JSON: {"moments": [{"n": 1, "chinese": "...", "means": "...", "match": "yes"}], "kind": "...", "clean": true}')
+        "titles and credits are fine. wording is whose everyday vocabulary the Chinese uses, whatever the script: taiwan (影片, 軟體, 網路, 品質, 計程車), mainland (視頻, 軟件, "
+        "網絡, 質量, 出租車, also when converted to Traditional) or unsure. Say mainland only if at least two words or phrases show it, and list them in words. "
+        'Answer only with JSON: {"moments": [{"n": 1, "chinese": "...", "means": "...", "match": "yes"}], "kind": "...", "clean": true, "wording": "...", "words": []}')
 PATIENCE = 180     # seconds that one answer may take
 REST = 900         # seconds before trying again after the AI didn't answer
 EXAMPLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "example.png")  # says 這是測試
@@ -52,7 +53,7 @@ def tidy(address):
 class AI:
     def __init__(self, file):
         self.file, self.busy, self.rested, self.simple = file, threading.Lock(), 0, False
-        self.models, self.took = [], None
+        self.models, self.took, self.heard = [], None, []
         try:
             with open(file, encoding="utf-8") as f:
                 self.given = json.load(f)
@@ -143,6 +144,9 @@ class AI:
                 copy, sent = str(m.get("chinese") or ""), moments[int(m["n"]) - 1]["chinese"]
                 # an AI that wants to help may put a line where it fits better, and then its answer says nothing about this moment
                 read[int(m["n"]) - 1] = copy, str(m.get("match", "")).strip().lower() if not sent or same_line(copy, sent) else "lost"
+        words = [str(word) for word in found["words"][:20]] if isinstance(found.get("words"), list) else []
+        shown = "".join(copy for copy, _ in read.values())  # only words that really are in the lines count
+        self.heard = [word for word in dict.fromkeys(words) if len(word) > 1 and word in shown and word not in TAIWANESE] if str(found.get("wording", "")).strip().lower() == "mainland" else []
         return read, str(found.get("kind", "")).strip().lower(), found.get("clean") is not False
 
     def chat(self, content):

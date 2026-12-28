@@ -13,7 +13,7 @@ import unicodedata
 import uuid
 
 from ai import NoAnswer, agrees
-from downloads import ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
+from downloads import KINDS as SUBTITLES, ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
 from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
 from store import Store
 from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, suitable
@@ -30,6 +30,7 @@ AGAIN = (1, 3, 7, 14)       # days after an import at which the search is repeat
 MONTH = 30 * 86400          # seconds after which everything that is still missing is searched for again
 OFFERED = 3 * 86400         # seconds before a title is looked up again while only browsers may download
 HD_PAGES = 3                # pages with results that are read on SubHD while nothing usable was on the ones before
+HD_LOOKS = 10               # pages of single subtitles that are read for one title on SubHD, to see which files they have
 HD_LATER = 6 * 3600         # seconds after which SubHD is asked again if it couldn't be
 GUESSES = 20                # films that a dropped file without a telling name is compared with
 GONE = 120                  # seconds without a word after which a server counts as not connected
@@ -233,6 +234,8 @@ class App:
                 self.store.write("UPDATE titles SET searched = 1 WHERE note != '' OR seen != '{}' OR offer NOT IN ('', '{}') OR tries > 0 OR again > 0")
         if "hd" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN hd TEXT DEFAULT ''")
+        # links from before the list of files was looked at may lead to a file from Hong Kong
+        self.store.write("UPDATE titles SET hd = '' WHERE hd LIKE '%\"links\": [{%' AND hd NOT LIKE '%\"checked\"%'")
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
         self.failed, self.ticks = set(), 0
@@ -628,7 +631,7 @@ class App:
                 if self.options()["subhd"] and not found.redo and not later:
                     self.add_task(title, "subhd")
             if self.judge_is() == "ai" and not found.redo:
-                if kind not in ("review", "subhd") and any(self.sure(r) for row in self.choices(title) for r in row[4].values()):
+                if kind not in ("review", "subhd") and any(self.sure(r) or r.get("mostly") for row in self.choices(title) for r in row[4].values()):
                     self.add_task(title, "review", kind)
                 elif "own" in (kind, ref) and self.options()["r3sub"] and any(v.zh == "file" for v in self.wanted(title)) and self.title(title).state != "saving":
                     self.add_task(title, "online")  # another timing didn't help, so look for another file
@@ -689,8 +692,10 @@ class App:
         # each episode by itself: one file of a pack may be wrong or right whatever the others are, and so may the release of one video
         for path, result in (item for results in rows for item in results.items()):
             review = result.get("review")
-            if path not in paths or not self.usable(result) or (review and not review.get("unsure")):
+            if path not in paths or not (self.usable(result) or result.get("mostly")) or (review and not review.get("unsure") and not (result.get("mostly") and review["ok"])):
                 continue
+            if result.get("mostly"):
+                return f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The AI {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
             if review:
                 return f"The AI isn't sure: {review['why']}"
             if result["verdict"] == "unsure":
@@ -781,7 +786,7 @@ class App:
             return
         paths = {v.path for v in self.wanted(title)}
         rows = self.store.read("SELECT results FROM candidates WHERE title = ?", title)
-        good = any(self.usable(r) and path in paths for results, in rows for path, r in json.loads(results).items())
+        good = any((self.usable(r) or r.get("mostly")) and path in paths for results, in rows for path, r in json.loads(results).items())
         note = found.note if note is None else note
         if self.judge_is() == "ai" and not found.redo:
             if good and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", title):
@@ -954,7 +959,7 @@ class App:
             if found:
                 break
         best = self.best_on_subhd(title, lacking, list(found.values()))
-        self.store.write("UPDATE titles SET hd = ? WHERE id = ?", json.dumps({"at": time.time(), **best}), title.id)
+        self.store.write("UPDATE titles SET hd = ? WHERE id = ?", json.dumps({"at": time.time(), "checked": True, **best}), title.id)
         if not compared:
             self.mark(title.id, "search", "Found on SubHD" if best["links"] else "Nothing found")
         return title.note or "Nothing on r3sub yet"
@@ -971,6 +976,27 @@ class App:
             years = [int(year) for year in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", result["title"]) if year not in title.name]
             return same and not result["seasons"] and (not title.year or not years or any(abs(year - title.year) <= 1 for year in years))
         return same and title.season in result["seasons"]
+
+    def with_files(self, title, numbers, results):
+        """These results without those that have no usable file, as their own pages list them. covers: the episodes that each has something for."""
+        season, looked, enough = title.season if title.season >= 0 else None, 0, False
+        for result in results:
+            every = set(numbers) if result["episode"] is None else {result["episode"]} & set(numbers)
+            if every or not numbers:
+                files = []
+                if looked < HD_LOOKS and not enough:
+                    self.say("looking at what SubHD has")
+                    files, looked = self.hd.files(result["id"]), looked + 1
+                good = [name for name in files if os.path.splitext(name)[1].lower() in SUBTITLES and language_of(name) in ("zh", "")]
+                if files and not good and not any(name.lower().endswith((".zip", ".rar", ".7z")) for name in files):
+                    continue  # only Simplified, or from Hong Kong
+                named = [episode_of(name, season) for name in good] if season is not None else []
+                if named and None not in named:
+                    every &= {number for part, number in named if part == season}
+                    if not every:
+                        continue
+                enough = enough or bool(good) and result["episode"] is None and every == set(numbers) and result["source"] == "官方字幕"
+                yield {**result, "covers": every}
 
     def best_on_subhd(self, title, lacking, results):
         """{links: one for the whole film or season, or one for each episode; about: in words; more: others}"""
@@ -989,9 +1015,9 @@ class App:
             made, group = version(chosen["title"]), release(chosen["title"] + ".x")
             return " · ".join(filter(None, (HD_SOURCES.get(chosen["source"], ""), "/".join(HD_KINDS[kind] for kind in chosen["kinds"]),
                                             f"same release as yours ({group})" if group.lower() in groups else f"made for {made}" + (", like yours" if made in versions else "") if made else "")))
-        results = sorted(results, key=rank)
-        whole, single = [r for r in results if r["episode"] is None], {}
         numbers = sorted({episode[1] for episode in (episode_of(path.rsplit("/", 1)[-1]) for path in lacking) if episode}) if title.season >= 0 else []
+        results = [r for r in self.with_files(title, numbers, sorted(results, key=rank))]
+        whole, single = sorted((r for r in results if r["episode"] is None), key=lambda r: len(r["covers"]) < len(numbers)), {}
         for result in results:
             if result["episode"] in numbers:
                 single.setdefault(result["episode"], result)
@@ -1002,7 +1028,8 @@ class App:
             words = " · ".join(filter(None, (f"{len(single)} of {len(numbers)} missing episodes" if len(numbers) > 1 else "", about(first))))
             used = {r["id"] for r in single.values()}
         elif whole:
-            links, words, used = [link(whole[0], "Open on SubHD")], about(whole[0]), {whole[0]["id"]}
+            part = f"{len(whole[0]['covers'])} of {len(numbers)} missing episodes" if len(whole[0]["covers"]) < len(numbers) else ""
+            links, words, used = [link(whole[0], "Open on SubHD")], " · ".join(filter(None, (part, about(whole[0])))), {whole[0]["id"]}
         else:
             return {"links": [], "about": "", "more": []}
         return {"links": links, "about": words, "more": [{**link(r, " ".join(filter(None, (HD_SOURCES.get(r["source"], ""), "/".join(HD_KINDS[k] for k in r["kinds"]))))), "id": r["id"]}
@@ -1179,6 +1206,8 @@ class App:
             return {**found, "text": "The AI checks it next" if self.ai.state == "connected" else "It waits until the AI can check it"}
         if title.state == "choose":
             return {**found, "text": "It's up to you", "state": "look"}
+        if any(r.get("mostly") for r in results) and self.undecided(ident):
+            return {**found, "text": self.undecided(ident), "state": "look"}
         gap = next((long_gap(r["missing"], r.get("until") or r["ends"]) for r in results if r["verdict"] == "fits" and not self.sure(r)), None)
         if gap and not any(r.get("review") for r in results):  # perhaps only a song, but the user should know
             return {**found, "text": f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}", "state": "look"}
@@ -1218,14 +1247,25 @@ class App:
         rows, chosen, refused, wanted = self.choices(title.id), collections.defaultdict(set), 0, self.wanted(title.id)
         self.mark(title.id, "ai")
         for video in wanted:
+            second = None  # what is used if nothing better comes
             for ident, _, _, _, results in rows:
                 result = results.get(video.path)
                 if result and self.sure(result):
                     verdict = result.get("review") or self.inspect(title, ident, video.path)
-                    if verdict["ok"]:
-                        chosen[ident].add(video.path)
+                    if not verdict["ok"]:
+                        refused += 1
+                    elif verdict.get("mainland") or any("mainland" in remark for remark in result["remarks"]):  # perhaps another one has Taiwanese words
+                        second = second or ident
+                    else:
+                        second = ident
                         break
-                    refused += 1
+            if second:
+                chosen[second].add(video.path)
+                continue
+            for ident, _, _, _, results in rows:  # nothing clearly fits, so see what the words say about what mostly does
+                result = results.get(video.path)
+                if result and result.get("mostly") and not result.get("review"):
+                    self.inspect(title, ident, video.path)
         self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
         with self.store.together():  # otherwise the first could be in place before the second is noted
             for ident, paths in chosen.items():
@@ -1236,6 +1276,7 @@ class App:
 
     def inspect(self, title, ident, path):
         """Have the AI compare lines of one download with what is said in one video, and remember the outcome."""
+        heard = []
         answers, name, episode = [], f"the film {title.name}" if title.season < 0 else f"the series {title.name}", episode_of(path.rsplit("/", 1)[-1])
         name += f" ({title.year})" if title.year else ""
         name += f", season {episode[0]}, episode {episode[1]}" if title.season >= 0 and episode else ""
@@ -1247,10 +1288,11 @@ class App:
             if not lines:
                 break
             answers.append(self.ai.compare(name, lines))
+            heard += [word for word in self.ai.heard if word not in heard]
             ok, why = agrees(answers, any(line["chinese_png"] for line in lines), not view["source"])
             if ok is not None or not view["others"]:
                 break
-        return self.note(ident, path, review={"ok": bool(ok), "why": why, "unsure": ok is None})["review"]
+        return self.note(ident, path, review={"ok": bool(ok), "why": why, "unsure": ok is None, "mainland": heard if len(heard) > 1 else []})["review"]
 
     def note(self, ident, path, **more):
         """Remember something about one video of a candidate."""
@@ -1308,7 +1350,7 @@ class App:
                 with open(os.path.join(self.files, digest), "wb") as f:
                     f.write(data)
                 moved = (", timing corrected" if self.shift_words([result]) else "") + ("" if self.usable(result) else ", used anyway") + (
-                    ", checked by the AI" if (result.get("review") or {}).get("ok") else "")
+                    ", checked by the AI" if (result.get("review") or {}).get("ok") else "") + (", some mainland wording" if (result.get("review") or {}).get("mainland") or any("mainland" in remark for remark in result["remarks"]) else "")
                 self.note(ident, path, used=True)
                 command = self.send(title.server, "add", path, file=digest, sha256=digest, type="sup" if result["kind"] == "sup" else "srt",
                                     replace=wanted[path].zh == "file", about={"from": about["heading"] + moved})
@@ -1460,7 +1502,7 @@ class App:
         found, compared = collections.Counter(), collections.defaultdict(list)
         for title, results in read("SELECT title, results FROM candidates"):
             compared[title].append(json.loads(results))
-            found[title] += any(self.usable(r) for r in compared[title][-1].values())
+            found[title] += any(self.usable(r) or r.get("mostly") for r in compared[title][-1].values())
         choose, missing, hand, asked = [], [], [], self.judge_is() != "ai"
         for row in read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
             title = Title(*row)
@@ -1584,7 +1626,10 @@ class App:
             words.append(f"no Chinese between {clock(gap[0])} and {clock(gap[1])}")
         if review:
             words.append(f"the AI {'agrees' if review['ok'] else 'isn\'t sure' if review.get('unsure') else 'says no'}: {review['why']}")
-        return {"clear": clear, "look": "fits" if clear else "part" if result["verdict"] == "fits" else "vague" if result["verdict"] == "unsure" else "no", "words": " · ".join(words)}
+        remark = next((remark for remark in result["remarks"] if "mainland" in remark), "")
+        if remark or review.get("mainland"):
+            words.append(remark or f"some mainland wording: {'、'.join(review['mainland'][:4])}")
+        return {"clear": clear, "look": "fits" if clear else "mostly" if result.get("mostly") else "part" if result["verdict"] == "fits" else "vague" if result["verdict"] == "unsure" else "no", "words": " · ".join(words)}
 
     def describe(self, row, wanted, first, film):
         """One candidate, in words for the page."""
@@ -1595,7 +1640,11 @@ class App:
         good, any_one = by["fits"] + by["unsure"], next(iter(results.values()))
         kinds = " and ".join(sorted({KINDS[r["kind"]] for r in results.values()}))
         lines, moved = [], self.shift_words(good) if good else ""
-        if not good:
+        near = sum(bool(r.get("mostly")) for r in results.values())
+        if near and not good:
+            tag = ("Mostly fits", "warn")
+            lines.append("Most of its timing matches, from start to end. Look at its lines before you use it")
+        elif not good:
             tag = ("Wrong version" if by["other cut"] else "Doesn't fit", "bad")
             cut = next(iter(by["other cut"]), None)
             lines.append(f"The timing jumps by {abs(cut['jump']):.0f} s at {clock(cut['jump_at'])}" if cut else "The timing doesn't match what is said")
@@ -1617,7 +1666,7 @@ class App:
             lines += [f"Nothing between {clock(a)} and {clock(b)}" for a, b in gaps[:2]]
         else:
             clear = sum(map(self.sure, results.values()))
-            cover = f"{clear} of {amount(wanted, 'episode')} clearly fit{'s' if clear == 1 else ''}" + (f", {len(good) - clear} not clear" if len(good) > clear else "")
+            cover = f"{clear} of {amount(wanted, 'episode')} clearly fit{'s' if clear == 1 else ''}" + (f", {len(good) - clear} not clear" if len(good) > clear else "") + (f", {near} mostly" if near else "")
             if gaps:
                 lines.append(f"{amount(sum(bool(r['missing']) for r in good), 'episode')} with a part that has no Chinese")
         reviews = [r["review"] for r in results.values() if r.get("review")]

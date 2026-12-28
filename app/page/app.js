@@ -517,7 +517,7 @@ function remembered(address) {  // these answers never change while the page is 
   return answers.get(address);
 }
 
-const LOOKS = { fits: ['Timing fits', 'ok'], part: ['Part missing', 'warn'], vague: ['Not clear', 'warn'], no: ["Doesn't fit", 'bad'] };
+const LOOKS = { fits: ['Timing fits', 'ok'], mostly: ['Mostly fits', 'warn'], part: ['Part missing', 'warn'], vague: ['Not clear', 'warn'], no: ["Doesn't fit", 'bad'] };
 function drawEpisodes(title, candidate) {  // every episode by itself, those that are worth a look first
   const order = Object.keys(LOOKS), all = [...candidate.episodes].sort((a, b) => order.indexOf(a.look) - order.indexOf(b.look) || a.path.localeCompare(b.path));
   const first = all.filter(one => one.look !== 'no'), rest = all.length - first.length, key = 'rest' + candidate.id, list = !first.length || opened.has(key) ? all : first;

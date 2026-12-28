@@ -56,7 +56,7 @@ Then open `http://your-server:7790`. The Settings page has the link for Radarr a
 Optional. Any OpenAI-compatible API with a model that can see pictures works, also one on your own computer. It has two jobs:
 
 - **Unclear picture tracks:** it gets eight pictures and copies their text. The characters in that text and the AI's own answer have to agree. If it isn't sure after three looks, the label stays as it is, and History says so.
-- **Downloads whose timing fits:** it gets up to 16 moments with the built-in line and the Chinese line, translates each and says whether they mean the same. At least three in four have to. Without a built-in subtitle, it only checks that nothing speaks against the title.
+- **Downloads whose timing fits:** it gets up to 16 moments with the built-in line and the Chinese line, translates each and says whether they mean the same. At least three in four have to. It also notices mainland wording in Traditional characters; then another subtitle that fits goes first, if there is one. Without a built-in subtitle, it only checks that nothing speaks against the title.
 
 If it doesn't answer, the app tries again every 15 minutes. Without an AI, the app shows you the pictures and the choices.
 
@@ -64,7 +64,7 @@ Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told relia
 
 ## Limits
 
-- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds; its download pages are never opened, because the site asks programs to stay out of them. Zimuku asks programs to stay out altogether, so it is only linked. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
+- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds, and the list of files on the pages of the best results, so that you aren't sent to a file from Hong Kong; its download pages are never opened, because the site asks programs to stay out of them. Zimuku asks programs to stay out altogether, so it is only linked. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
 - Labels can only be corrected in `.mkv` files.
 - Without any subtitle in the video, timing is compared with the sound. That takes one full read of the video, and only happens when a download has something for it.
 - A downloaded PGS gets an empty entry at 0:00, because Plex otherwise shows it too early when it converts the video.

@@ -16,6 +16,10 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   convert the whole video.
 - Marks of whoever made a file are left out at the start, and adverts at the start and the end, also when they are typed letter
   by letter. The translator's name after the last line stays.
+- **Mostly fits** is a new result: at least half of the timing matches, from start to end, and no part fits elsewhere. The AI
+  reads those too, but only you can use them.
+- The AI also notices mainland wording in Traditional characters. If another subtitle fits as well, that one goes first.
+- Links to SubHD are only given after a look at the list of files, so they no longer lead to a file from Hong Kong.
 - When a download has several files for an episode and none fits, the one that comes nearest is shown.
 - When every line of a file has Chinese and English together, the English is left out too.
 - A dropped file that didn't fit is no longer listed for a title you skipped.

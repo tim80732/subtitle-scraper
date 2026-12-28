@@ -14,8 +14,12 @@ COMMENTARY = re.compile(r"comment|評論|解說", re.I)
 ONLY_SIMPLIFIED = set("这说们时会对为来个没过还动问间头见学现长开关东车门让认识谁请话谢爱钱样")
 ONLY_TRADITIONAL = set("這說們時會對為來個沒過還動問間頭見學現長開關東車門讓認識誰請話謝愛錢樣")
 ONLY_CANTONESE = set("嘅喺咗唔哋嘢啲冇嗰佢咁嚟")
-# Mainland wording that Taiwanese subtitles rarely use: a hint that the text was converted from Simplified.
-MAINLAND = ("視頻", "軟件", "網絡", "信息", "質量", "屏幕", "鼠標", "打印", "手機號", "出租車", "激光", "導彈", "公安", "哥們", "沒門兒")
+# Mainland wording: two of these hint that a text was converted from Simplified. Tried on 344 Taiwanese subtitles, so words that those use as well
+# (網絡, 手機號, 咱們, 項目, 水平) aren't in it.
+MAINLAND = ("視頻", "音頻", "軟件", "硬件", "互聯網", "信息", "短信", "質量", "屏幕", "鼠標", "打印", "出租車", "打車", "公交車", "激光", "導彈", "公安", "哥們", "沒門兒", "咱倆",
+            "程序員", "數據庫", "智能手機", "充電寶", "西紅柿", "創可貼", "方便麵", "服務器", "攝像頭", "立交橋", "後備箱", "靠譜", "牛逼", "傻逼", "忽悠", "給力", "默認", "激活",
+            "登錄", "賬號", "賬戶", "綁定", "優盤", "U盤", "寬帶", "幻燈片", "運營", "反饋", "貓膩", "磨嘰", "估摸", "早上好")
+TAIWANESE = ("影片", "軟體", "硬體", "網路", "品質", "計程車", "訊息", "簡訊", "螢幕", "滑鼠", "列印", "雷射", "飛彈", "程式", "資料庫", "伺服器", "帳號", "帳戶", "登入", "隨身碟")
 
 
 def classify(language, title):
