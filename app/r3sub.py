@@ -1,6 +1,6 @@
 """Finds and downloads subtitles on r3sub.com: slowly, one request at a time, and openly as this app.
 
-A page that only lets browsers in stops the search, unless FlareSolverr is set up (FLARESOLVERR). Then that page is
+A page that only lets browsers in stops the search, unless FlareSolverr is set up on the Settings page. Then that page is
 opened once by FlareSolverr's browser, and the app goes on with its cookies and browser name, still one request every
 5 seconds. A request to take a break (HTTP 429) is always honoured.
 """
@@ -139,8 +139,34 @@ class R3sub:
     def __init__(self, pause=PAUSE, solver=""):
         """solver: address of FlareSolverr, for example http://flaresolverr:8191. Empty: never get past a browser check."""
         self.pause, self.last, self.lock, self.kept = pause, 0.0, threading.Lock(), {}
-        self.solver = solver.rstrip("/")
+        self.solver, self.state = solver.rstrip("/"), "checking" if solver else "off"
         self.forget()
+
+    def connect(self, address):
+        """Use another FlareSolverr. Empty: none."""
+        address = re.sub(r"/v1$", "", address.strip().rstrip("/"))
+        parts = urllib.parse.urlsplit(address)
+        if address and (parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment):
+            raise ValueError("the address has to start with http:// or https://")
+        self.solver = address
+        self.forget()
+        self.test()
+
+    def test(self):
+        """See if FlareSolverr answers. This asks r3sub nothing."""
+        if not self.solver:
+            self.state = "off"
+            return
+        try:
+            with urllib.request.urlopen(self.solver + "/", timeout=10) as answer:
+                self.state = "connected" if "FlareSolverr" in str(json.loads(answer.read(100_000)).get("msg")) else "something else answers"
+        except (ValueError, AttributeError):
+            self.state = "something else answers"
+        except (OSError, http.client.HTTPException):
+            self.state = "not reachable"
+
+    def about(self):
+        return {"address": self.solver, "state": self.state}
 
     def forget(self):
         self.jar, self.agent = http.cookiejar.CookieJar(), AGENT

@@ -5,11 +5,12 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 > **Built by AI.** The code and docs in this repository were written by Claude (Anthropic's AI model), directed and tested by [@tim80732](https://github.com/tim80732). It's used on a real library, but review it yourself before trusting it with files you can't replace, and keep backups.
 
 - **After an import** it saves the built-in subtitles next to the video. The words decide which Chinese it is, not the label.
-- **When Chinese is missing** it searches r3sub, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an AI compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an AI, or if you prefer that in Settings, you choose yourself.
+- **When Chinese is missing** it searches r3sub by itself, once for every title that was never searched for and again for new imports, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an AI compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an AI, or if you prefer that in Settings, you choose yourself.
 - **When a site only lets browsers download**, you get a direct link to the best match for each title, and links to SubHD and Zimuku. Drop all your downloads in one box: the app finds out which title each file is for, by its name or by its timing, and does the rest.
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. An episode that doesn't seem to fit can still be used.
 - **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
+- **Progress** shows how many titles wait, are in progress, need action or are completed, and how far each one is: search, download, timing, AI check. **Need action** has what only you can decide, **Not found** what was searched without a result.
 - **History** lists every label change and every download that was added, and can undo both.
 
 A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
@@ -42,7 +43,7 @@ All settings are optional:
 | `ADDRESS` | Address of this page, used in the link for Radarr and Sonarr |
 | `JELLYFIN` | Address of Jellyfin, so that new subtitles show up without a scan. Its key goes on the Settings page |
 | `JELLYFIN_MEDIA` | How Jellyfin sees the media folder |
-| `FLARESOLVERR` | Address of [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), for example `http://flaresolverr:8191`. See Limits |
+| `FLARESOLVERR` | First address of [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), for example `http://flaresolverr:8191`. What you save on the Settings page counts for more. See Limits |
 
 Then open `http://your-server:7790`. The Settings page has the link for Radarr and Sonarr; without it, new videos are found once a day.
 
@@ -59,7 +60,7 @@ Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told relia
 
 ## Limits
 
-- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. If it only lets browsers in, the app waits too, unless `FLARESOLVERR` is set: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
+- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. If it only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
 - Labels can only be corrected in `.mkv` files.
 - Without any subtitle in the video, timing is compared with the sound. That takes one full read of the video, and only happens when a download has something for it.
 - A downloaded PGS gets an empty entry at 0:00, because Plex otherwise shows it too early when it converts the video.

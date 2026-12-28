@@ -37,6 +37,12 @@ body:has(.film) header { position: static; }  /* the name of the film stays in v
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .tile { background: var(--soft); border-radius: 10px; padding: 12px 14px; }
 .tile b { display: block; font-size: 25px; font-weight: 600; line-height: 1.3; }
+.tiles.four { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
+a.tile { color: inherit; text-decoration: none; }
+.tile.act { background: var(--warn-back); color: var(--warn); }
+.tile.act .sub { color: inherit; }
+.count { background: var(--warn-back); color: var(--warn); border-radius: 9px; font-size: 12px; font-weight: 400; padding: 1px 7px; margin-left: 5px; }
+main > h3:first-child, main > .head:first-child { margin-top: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px; }
 .card + .card { margin-top: 10px; }
 .line { display: flex; align-items: center; gap: 8px 12px; }
@@ -61,6 +67,29 @@ a.name:hover { text-decoration: underline; }
 .track { height: 5px; background: var(--soft); border-radius: 3px; margin-top: 10px; overflow: hidden; }
 .track > div { height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .6s; }
 .track.unknown > div { width: 30%; animation: go 1.8s ease-in-out infinite alternate; }
+/* a title in progress: name and buttons side by side, its stages below */
+.run { display: grid; grid-template-columns: 1fr auto; gap: 0 12px; align-items: center; }
+.run .name { font-weight: 600; }
+.run .acts { display: flex; gap: 8px; }
+.run .stages, .run .track { grid-column: 1 / -1; }
+.stages { list-style: none; margin: 16px 0 2px; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); }
+.stages li { position: relative; padding: 25px 8px 0 0; min-width: 0; font-size: 14px; color: var(--dim); }
+.stages li::before { content: ""; position: absolute; top: 7px; left: 8px; width: 100%; height: 4px; background: var(--line); }
+.stages li:last-child::before { display: none; }
+.stages li::after { content: ""; position: absolute; top: 0; left: 0; width: 18px; height: 18px; border-radius: 50%; background: var(--card); border: 3px solid var(--edge); }
+.stages .did, .stages .doing, .stages .stuck { color: var(--text); }
+.stages .did::before { background: var(--ok); }
+.stages .did::after { background: var(--ok); border-color: var(--ok); }
+.stages .doing, .stages .stuck { font-weight: 600; }
+.stages .doing::before { background: linear-gradient(90deg, var(--accent) 45%, var(--line) 45%); }
+.stages .doing::after { border-color: var(--accent); animation: beat 1.4s ease-in-out infinite; }
+.stages .stuck::after { background: var(--warn); border-color: var(--warn); }
+.stages .sub { font-weight: 400; }
+@keyframes beat { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent); } }
+.fold { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0 16px; margin-top: 12px; }
+.fold > summary { padding: 13px 0; font-weight: 600; }
+.fold > .line, .fold > .one { border-top: 1px solid var(--line); padding: 11px 0; }
+.fold .one > summary { padding: 0; }
 @keyframes go { to { margin-left: 70%; } }
 
 button, select, input[type=text], input[type=password] { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: 6px 13px; min-height: 36px; }
@@ -126,6 +155,19 @@ summary .grow { flex: 1; min-width: 0; }
   nav a { flex: auto; text-align: center; padding: 7px 4px; white-space: nowrap; }
   main { padding: 14px 14px 90px; }
   .tiles { gap: 8px; }
+  .tiles.four { grid-template-columns: 1fr 1fr; }
+  .run { grid-template-columns: 1fr; }
+  .run .acts { order: 1; }
+  .run .acts > * { margin-top: 12px; }
+  .stages { grid-template-columns: 1fr; }
+  .stages li { padding: 0 0 16px 30px; min-height: 44px; }
+  .stages li:last-child { padding-bottom: 0; min-height: 0; }
+  .stages li::before { top: 9px; left: 7px; width: 4px; height: 100%; }
+  .stages .doing::before { background: linear-gradient(180deg, var(--accent) 45%, var(--line) 45%); }
+  .stages li::after { top: 2px; }
+  .stages .sub { display: inline; margin-left: 8px; }
+  .fold > .line.wrap { flex-wrap: wrap; justify-content: flex-end; }
+  .fold > .line.wrap > .grow { flex-basis: 100%; }
   .tile { padding: 10px; }
   .rows { padding: 0 12px; }
   .rows > .line.wrap { flex-wrap: wrap; justify-content: flex-end; }

@@ -34,6 +34,7 @@ SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Ap
             "BCORE": "Bravia Core", "IP": "BBC iPlayer", "FRIDAY": "friDay", "LINETV": "LINE TV"}
 KINDS = {"sup": "PGS", "srt": "SRT", "ass": "ASS", "ssa": "SSA"}
 BY_HAND = "r3sub only lets browsers download right now"
+STAGES = ("search", "download", "timing", "ai", "done")  # what a title goes through, as the page shows it
 # how a video's file name shows where it came from, and the matching label on r3sub
 RELEASES = ((r"2160p.*(remux|blu-?ray)|(remux|blu-?ray).*2160p", ("4K藍光原碟", "藍光原碟")), (r"remux|blu-?ray", ("藍光原碟", "4K藍光原碟")),
             (r"\bNF\b", ("Netflix官方",)), (r"\bDSNP\b", ("Disney官方",)), (r"\bAMZN\b", ("Amazon官方",)), (r"\bATVP?\b", ("AppleTV",)),
@@ -42,7 +43,7 @@ DISC, DISC_SOURCES = re.compile(r"remux|blu-?ray|bd-?rip", re.I), ("4K藍光原�
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS titles(id INTEGER PRIMARY KEY, server TEXT, folder TEXT, season INTEGER, name TEXT, year INTEGER, imdb TEXT,
     state TEXT DEFAULT '', note TEXT DEFAULT '', seen TEXT DEFAULT '{}', again REAL DEFAULT 0, tries INTEGER DEFAULT 0, redo INTEGER DEFAULT 0,
-    offer TEXT DEFAULT '{}', UNIQUE(server, folder, season));
+    offer TEXT DEFAULT '{}', searched INTEGER DEFAULT 0, UNIQUE(server, folder, season));
 CREATE TABLE IF NOT EXISTS videos(server TEXT, path TEXT, title INTEGER, stamp TEXT, zh TEXT, en TEXT, problem TEXT, unsaved INTEGER, ask TEXT DEFAULT '', PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, kind TEXT, ref TEXT, after REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, source TEXT, folder TEXT, about TEXT, results TEXT);
@@ -52,8 +53,10 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL,
 CREATE TABLE IF NOT EXISTS accepted(server TEXT, path TEXT, problem TEXT, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, name TEXT, about TEXT, ended REAL DEFAULT 0, state TEXT DEFAULT 'open',
+    stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0);
 """
-Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer")
+Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched")
 Video = collections.namedtuple("Video", "path stamp zh problem")
 
 
@@ -197,10 +200,21 @@ class App:
             self.store.write("ALTER TABLE videos ADD COLUMN ask TEXT DEFAULT ''")
         if "offer" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN offer TEXT DEFAULT '{}'")
+        if "searched" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:  # made before first searches started by themselves
+            with self.store.together():
+                self.store.write("ALTER TABLE titles ADD COLUMN searched INTEGER DEFAULT 0")
+                self.store.write("UPDATE titles SET searched = 1 WHERE note != '' OR seen != '{}' OR offer NOT IN ('', '{}') OR tries > 0 OR again > 0")
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
         self.failed, self.ticks = set(), 0
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
+        if not self.store.setting("runs"):  # what was added before the stages were remembered
+            with self.store.together():
+                for title, at, names in self.store.read("SELECT title, max(at), count(DISTINCT name) FROM events WHERE text LIKE 'Chinese added%' AND title > 0 GROUP BY title ORDER BY 2"):
+                    if self.title(title) and not (self.title(title).season < 0 and self.wanted(title)):
+                        self.store.write("INSERT INTO runs(title, name, about, ended, state, stage, wanted, added) VALUES(?, ?, ?, ?, 'done', 'done', ?, ?)",
+                                         title, self.heading(self.title(title)), self.version_of(title), at, names, names)
+                self.store.set("runs", True)
 
     def options(self):
         given = self.store.setting("options", {})
@@ -334,6 +348,7 @@ class App:
         elif kind == "add":
             title = title or self.title_id(server, path)
             if ok:
+                self.store.write("UPDATE runs SET added = added + 1 WHERE title = ? AND state = 'open'", title)
                 self.event(server, path, "Chinese added · " + about.get("from", ""), "warn" if row["problem"] else "ok")
                 self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
             else:
@@ -341,6 +356,7 @@ class App:
             self.adding.pop(message.get("re"), None)
             if title not in self.adding.values():
                 self.settle(title)
+                self.finish(title)
         elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove"):  # those were answered on the page
             self.event(server, path, message["text"], "bad")
 
@@ -425,19 +441,39 @@ class App:
                 self.store.write("INSERT INTO tasks(title, kind, ref, after) VALUES(?, ?, ?, ?)", title, kind, ref, after)
         self.nudge()
 
+    def first_searches(self):
+        """Search once, without being asked, for every title that needs Chinese and was never searched for."""
+        options, paused = self.options(), self.store.setting("paused", [])
+        if not options["search_new"] or not options["r3sub"]:
+            return
+        with self.store.together():
+            for ident, server in self.store.read(
+                    "SELECT DISTINCT t.id, t.server FROM titles t JOIN videos v ON v.title = t.id WHERE NOT t.searched AND NOT t.redo AND t.state IN ('', 'none') "
+                    "AND v.stamp != '' AND (v.zh = '' OR v.zh = 'file' AND v.problem != '') AND t.id NOT IN (SELECT title FROM tasks) ORDER BY t.id"):
+                if server not in paused:  # its videos can't be read now, so nothing could be compared
+                    self.add_task(ident, "online", after=time.time() + SETTLE)
+
     def search(self, titles):
+        """The user asks for these, so they go first, also while searching is paused."""
         for ident in titles:
             self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state IN ('skipped', 'none')", ident)
-            self.add_task(ident, "online")
+            self.add_task(ident, "online", after=-1)
 
     def redo(self, title):
         """The user wants another subtitle than the one that is there. Nothing is replaced until they choose one."""
         self.store.write("UPDATE titles SET redo = 1, seen = '{}' WHERE id = ?", title)
         self.search([title])
 
-    def stop(self):
-        self.store.write("DELETE FROM tasks WHERE kind = 'online'")
-        if self.working and self.working["kind"] == "online":
+    def hold(self, on):
+        """Pause searching, or go on. Everything keeps its place. New imports and what the user asks for are still searched."""
+        self.store.set("held", on)
+        if on and self.working and self.working["kind"] == "online":
+            self.interrupt()
+        self.nudge()
+
+    def interrupt(self):
+        """Leave the title that is being worked on now, but not the ones after it."""
+        if self.working:
             self.halt = True
             self.send(self.working["server"], "forget")
 
@@ -445,7 +481,7 @@ class App:
         """Try r3sub again now, although it asked for a break."""
         self.store.set("quiet", {"until": 0})
         self.store.set("shut", {"until": 0})
-        self.store.write("UPDATE tasks SET after = 0 WHERE kind = 'online'")
+        self.store.write("UPDATE tasks SET after = 0 WHERE kind = 'online' AND after > 0")
         self.nudge()
 
     def searcher(self):
@@ -465,15 +501,18 @@ class App:
             self.store.write("UPDATE titles SET again = ?, tries = ? WHERE id = ?", now + later * 86400 if later and wanted else 0, tries + 1, ident)
             if wanted and self.options()["search_new"]:
                 self.add_task(ident, "online")
+        self.first_searches()
         online = self.store.setting("quiet", {"until": 0})["until"] <= now
-        task = self.store.one("SELECT id, title, kind, ref FROM tasks WHERE after <= ? AND (kind != 'online' OR ?) "
-                              "ORDER BY kind = 'online', id LIMIT 1", now, online)
+        held = self.store.setting("held", False)  # again > 0: a new import of the last two weeks
+        task = self.store.one("SELECT id, title, kind, ref FROM tasks WHERE after <= ? AND (kind != 'online' OR ? AND (NOT ? OR after < 0 OR title IN "
+                              "(SELECT id FROM titles WHERE again > 0))) ORDER BY kind = 'online', after >= 0, id LIMIT 1", now, online, held)
         if not task:
             return self.wait(ticks, 15)
         ident, title, kind, ref = task
         found, note, later, self.halt, self.failed = self.title(title), None, 0, False, set()
         if found:
             self.working = {"id": title, "name": self.heading(found), "server": found.server, "kind": kind, "what": "starting"}
+            self.open_run(title, kind != "review")
         try:
             if found:
                 note = {"online": self.search_online, "own": self.check_own, "upload": self.check_upload, "review": self.review}[kind](found, ref)
@@ -492,8 +531,8 @@ class App:
             self.store.write("UPDATE tasks SET after = ? WHERE id = ?", now + max(60, self.ai.rested - time.monotonic()), ident)
             self.settle(title)
             return
-        except Stopped:
-            pass
+        except Stopped:  # skipped, and then its task is gone, or paused, and then it goes on later
+            return
         except (Failed, Unusable) as error:
             note = str(error)[:1].upper() + str(error)[1:]
         except Exception as error:
@@ -506,15 +545,129 @@ class App:
         else:
             self.store.write("DELETE FROM tasks WHERE id = ?", ident)
         if found:
+            if kind == "online" and self.options()["r3sub"]:  # whatever came out, it isn't searched for by itself again
+                self.store.write("UPDATE titles SET searched = 1 WHERE id = ?", title)
             if self.judge_is() == "ai" and not found.redo:
                 if kind != "review" and any(self.sure(r) for row in self.choices(title) for r in row[4].values()):
                     self.add_task(title, "review", kind)
                 elif "own" in (kind, ref) and self.options()["r3sub"] and any(v.zh == "file" for v in self.wanted(title)) and self.title(title).state != "saving":
                     self.add_task(title, "online")  # another timing didn't help, so look for another file
             self.settle(title, note)
+            self.finish(title)
+
+    # --- the stages of a title, for the page ----------------------------------------------------
+    def open_run(self, title, fresh):
+        """Remember how a title gets on. fresh: from the first stage, otherwise it goes on where it was."""
+        with self.store.together():
+            row, count = self.store.one("SELECT id, state FROM runs WHERE title = ? ORDER BY id DESC LIMIT 1", title), len(self.wanted(title))
+            if not row or row[1] == "done":
+                row = [self.store.write("INSERT INTO runs(title) VALUES(?)", title)]
+                fresh = True
+            found = self.title(title)
+            about = " · ".join(filter(None, (self.version_of(title), "" if found.season < 0 else amount(count, "episode"))))
+            self.store.write("UPDATE runs SET state = 'open', ended = 0, name = ?, about = ?, wanted = ?, added = 0 WHERE id = ?", self.heading(found), about, count, row[0])
+            if fresh:
+                self.store.write("UPDATE runs SET stage = 'search', steps = '{}' WHERE id = ?", row[0])
+
+    def mark(self, title, stage, text=None):
+        """A title reached a stage, or is through with it if there is a text. What came after it belongs to an earlier download."""
+        with self.store.together():
+            row = self.store.one("SELECT id, steps FROM runs WHERE title = ? AND state = 'open'", title)
+            if row:
+                steps = {name: step for name, step in json.loads(row[1]).items() if STAGES.index(name) < STAGES.index(stage)}
+                steps[stage] = {"text": text or "", "at": 0 if text is None else time.time()}
+                self.store.write("UPDATE runs SET stage = ?, steps = ? WHERE id = ?", stage, json.dumps(steps), row[0])
+
+    def finish(self, title):
+        """Close the run of a title if nothing more happens to it by itself."""
+        with self.store.together():
+            row = self.store.one("SELECT id, stage, steps, wanted, added FROM runs WHERE title = ? AND state = 'open'", title)
+            if not row or title in self.adding.values():
+                return
+            ident, stage, steps, count, added = row
+            steps, now = json.loads(steps), time.time()
+            if added:
+                steps["done"] = {"text": f"{added} of {amount(count, 'episode')}" if added < count else "", "at": now}
+                state = stage = "done"
+            elif self.store.one("SELECT 1 FROM tasks WHERE title = ? AND NOT (kind = 'online' AND after > ?)", title, now + SETTLE):
+                return
+            elif not self.wanted(title):
+                return self.store.write("DELETE FROM runs WHERE id = ?", ident)
+            else:
+                found = self.title(title)
+                state = "action" if found.state == "choose" or json.loads(found.offer or "{}").get("found") or self.undecided(title) else "none"
+                if not steps.get(stage, {}).get("at"):
+                    steps[stage] = {"text": "Nothing usable", "at": now}
+            self.store.write("UPDATE runs SET state = ?, stage = ?, steps = ?, ended = ? WHERE id = ?", state, stage, json.dumps(steps), now, ident)
+
+    def undecided(self, title, rows=None, paths=None):
+        """Why the user has to look at what was found although an AI decides: it isn't sure, or the timing leaves a doubt. Empty if there is nothing to decide."""
+        if self.judge_is() != "ai":
+            return ""
+        paths = {v.path for v in self.wanted(title)} if paths is None else paths
+        rows = [json.loads(row) for row, in self.store.read("SELECT results FROM candidates WHERE title = ?", title)] if rows is None else rows
+        for path, result in (item for results in rows for item in results.items()):
+            review = result.get("review")
+            if path not in paths or not self.usable(result) or (review and not review.get("unsure")):
+                continue
+            if review:
+                return f"The AI isn't sure: {review['why']}"
+            if result["verdict"] == "unsure":
+                return "Only the sound could be compared, and it gave no clear answer"
+            gap = long_gap(result["missing"], result.get("until") or result["ends"])
+            if gap:
+                return f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}"
+        return ""
+
+    def fit_words(self, title, results, count):
+        """How the best file of a download fits, in a few words."""
+        good = [r for r in results.values() if self.usable(r)]
+        if title.season >= 0:
+            return f"{len(good)} of {count} fit"
+        if not good:
+            return "Doesn't fit"
+        speed, shift = good[0]["speed"], good[0]["shift"]
+        return "Speed corrected" if abs(speed - 1) > 0.0005 else f"Moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}" if abs(shift) >= 0.05 else "Fits"
+
+    def runs(self, before=0, most=20):
+        """What was completed, newest first."""
+        return [self.run_row(row) for row in self.store.read(
+            "SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state = 'done' AND (? = 0 OR ended < ?) ORDER BY ended DESC LIMIT ?", before, before, most)]
+
+    @staticmethod
+    def run_row(row):
+        return {**dict(zip(("id", "title", "name", "about", "ended", "state", "stage"), row)), "steps": json.loads(row[7])}
+
+    def progress(self, shut, quiet):
+        """Which titles wait, which are in progress and which just ended."""
+        now, held = time.time(), self.store.setting("held", False)
+        tasks = [row for row in self.store.read("SELECT title, kind, after FROM tasks WHERE title > 0 ORDER BY kind = 'online', after >= 0, id")
+                 if not (row[1] == "online" and shut and row[2] >= shut)]
+        working = self.working if self.working and self.working["id"] else None
+        going = {working["id"]: {"what": working["what"], "kind": working["kind"]}} if working else {}
+        for title, kind, after in tasks:
+            if kind == "review" and title not in going:
+                going[title] = {"what": "", "kind": kind, **({"until": after, "why": "The AI doesn't answer"} if after > now else {})}
+        for title in list(self.adding.values()):
+            going.setdefault(title, {"what": "saving it next to the video", "kind": "add"})
+        if quiet and not held and not working:  # the first one shows what everything waits for
+            first = next((title for title, kind, _ in tasks if kind == "online"), None)
+            if first and first not in going:
+                going[first] = {"what": "", "kind": "online", "until": quiet["until"], "why": quiet["why"]}
+        runs = {row[1]: self.run_row(row) for row in self.store.read("SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state = 'open'")}
+        shown = []
+        for title, more in going.items():
+            found = self.title(title)
+            if found:
+                run = runs.get(title) or {"id": 0, "title": title, "name": self.heading(found), "about": self.version_of(title), "ended": 0, "state": "open", "stage": "search", "steps": {}}
+                shown.append({**run, **more})
+        ended = [self.run_row(row) for row in self.store.read(
+            "SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state != 'open' ORDER BY ended DESC LIMIT 4")]
+        return {"clock": now, "waiting": list(dict.fromkeys(title for title, _, _ in tasks if title not in going)), "now": shown, "ended": ended, "held": held,
+                "done": {"count": self.store.one("SELECT count(*) FROM runs WHERE state = 'done'")[0], "runs": self.runs(most=5)}}
 
     def say(self, what):
-        if self.halt and self.working and self.working["kind"] == "online":
+        if self.halt and self.working:
             raise Stopped
         if self.working:
             self.working = {**self.working, "what": what}
@@ -610,6 +763,7 @@ class App:
             return ""
         if not self.options()["r3sub"]:
             raise Failed("searching r3sub is switched off in Settings")
+        self.mark(title.id, "search")
         shut, offer = self.shut(), json.loads(title.offer or "{}")
         if shut and offer.get("found") and offer["at"] > time.time() - OFFERED:
             raise ByHand(shut)  # nothing would be different
@@ -617,6 +771,7 @@ class App:
         suitable = [r for r in found if (not r["languages"] or "繁" in r["languages"]) and "香港" not in r["source"]
                     and (not r["kinds"] or set(r["kinds"]) & {"SRT", "ASS", "SSA", "SUP"})]
         fresh = sorted((r for r in suitable if stamps - set(seen.get(r["id"], []))), key=lambda r: self.order(r, wanted[0].path))
+        self.mark(title.id, "search", f"{len(suitable)} found" if fresh else "Nothing new" if suitable else "Nothing found")
         season = title.season if title.season >= 0 else None
         episodes = [episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted]
         tried = fitting = 0
@@ -625,6 +780,7 @@ class App:
             if tried >= MOST or fitting >= ENOUGH:
                 break
             folder, files, failed = "r3-" + result["id"], [], False
+            self.mark(title.id, "download")
             try:
                 files = self.unpacked(folder)
                 if not files and shut:
@@ -648,6 +804,7 @@ class App:
                 tried += 1
                 about = {"heading": SOURCES.get(result["source"], result["source"] or "Unknown source"), "title": result["title"],
                          "address": f"https://r3sub.com/show.php?id={result['id']}", "sure": result["languages"] == ["繁"]}
+                self.mark(title.id, "download", self.offered(result)["about"])
                 each = self.judge_each(title, wanted, folder, files, about["sure"])
                 fitting += any(sum(r["verdict"] == "fits" and not r["missing"] for r in results.values()) == len(wanted) for results in each)
                 self.candidate(title, "r3sub", folder, about, each)
@@ -704,7 +861,11 @@ class App:
         """[what judge() says]. Several picture files whose names don't tell which Chinese they are count one by one, so that the AI can."""
         unclear = [f for f in files if f["kind"] == "sup" and not language_of(f["name"])] if title.season < 0 else []
         groups = [[f for f in files if f not in unclear], *([f] for f in unclear[:8])] if len(unclear) > 1 else [files]
-        return [results for results in (self.judge(title, wanted, folder, group, sure) for group in groups if group) if results]
+        self.mark(title.id, "timing")
+        each = [results for results in (self.judge(title, wanted, folder, group, sure) for group in groups if group) if results]
+        best = max(each, key=lambda results: sum(self.usable(r) for r in results.values()), default={})
+        self.mark(title.id, "timing", self.fit_words(title, best, len(wanted)))
+        return each
 
     def candidate(self, title, source, folder, about, each):
         if each:
@@ -718,6 +879,8 @@ class App:
         """A file that the user downloaded and dropped on the page."""
         given = json.loads(ref)
         files = self.unpacked(given["folder"])
+        self.mark(title.id, "search", "Not needed")
+        self.mark(title.id, "download", "Your file")
         each = self.judge_each(title, self.wanted(title.id), given["folder"], files, False) if files else []
         self.candidate(title, "upload", given["folder"], {"heading": given["name"], "title": "", "address": "", "sure": False}, each)
         if self.failed and not each:
@@ -730,6 +893,9 @@ class App:
         for video in wanted:  # ask again, because the answer then includes the file itself
             self.store.write("DELETE FROM refs WHERE server = ? AND path = ?", title.server, video.path)
         folder, results = f"own-{title.id}", {}
+        self.mark(title.id, "search", "Not needed")
+        self.mark(title.id, "download", "The file you have")
+        self.mark(title.id, "timing")
         shutil.rmtree(os.path.join(self.downloads, folder), ignore_errors=True)
         os.makedirs(os.path.join(self.downloads, folder))
         for path, reference in self.references(title, wanted).items():
@@ -742,6 +908,7 @@ class App:
                 best = best_for(os.path.join(self.downloads, folder), [item], reference, None, None)
                 if best and best["verdict"] == "fits" and (abs(best["shift"]) > 0.3 or abs(best["speed"] - 1) > 1e-5):
                     results[path] = best
+        self.mark(title.id, "timing", self.fit_words(title, results, len(wanted)))
         self.candidate(title, "own", folder, {"heading": "The file you have now", "title": "", "address": "", "sure": True}, [results] if results else [])
         return ""
 
@@ -863,6 +1030,7 @@ class App:
     def review(self, title, _):
         """Let the AI read what fits by its timing, best first, and use the first one that it agrees with for every video."""
         rows, chosen, refused, wanted = self.choices(title.id), collections.defaultdict(set), 0, self.wanted(title.id)
+        self.mark(title.id, "ai")
         for video in wanted:
             for ident, _, _, _, results in rows:
                 result = results.get(video.path)
@@ -872,8 +1040,10 @@ class App:
                         chosen[ident].add(video.path)
                         break
                     refused += 1
-        for ident, paths in chosen.items():
-            self.use(ident, paths)
+        self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
+        with self.store.together():  # otherwise the first could be in place before the second is noted
+            for ident, paths in chosen.items():
+                self.use(ident, paths)
         if sum(map(len, chosen.values())) == len(wanted):
             return ""
         return f"The AI checked {amount(refused, 'subtitle')} and wasn't convinced" if refused else title.note or "Nothing fits without doubt"
@@ -894,7 +1064,7 @@ class App:
             ok, why = agrees(answers, any(line["chinese_png"] for line in lines), not view["source"])
             if ok is not None or not view["others"]:
                 break
-        return self.note(ident, path, review={"ok": bool(ok), "why": why})["review"]
+        return self.note(ident, path, review={"ok": bool(ok), "why": why, "unsure": ok is None})["review"]
 
     def note(self, ident, path, **more):
         """Remember something about one video of a candidate."""
@@ -912,6 +1082,8 @@ class App:
         for ident, results in self.store.read("SELECT id, results FROM candidates WHERE title = ?", title):
             if json.loads(results).get(path, {}).get("used"):
                 self.note(ident, path, used=False, review={"ok": False, "why": "you took it back"})
+        if self.title(title).season < 0:
+            self.store.write("UPDATE runs SET state = 'none' WHERE title = ? AND state = 'done'", title)
         self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         self.settle(title)
 
@@ -932,6 +1104,12 @@ class App:
         if not chosen:
             raise Unusable("this one doesn't fit your version")
         with self.store.together():  # so that no answer is handled before all of these are noted
+            if not self.store.one("SELECT 1 FROM runs WHERE title = ? AND state = 'open'", title.id):
+                self.open_run(title.id, False)
+            agreed = all((r.get("review") or {}).get("ok") for r in chosen.values())
+            alone = self.working and self.working["id"] == title.id and self.judge_is() == "timing"
+            kinds = "/".join(sorted({KINDS[r["kind"]] for r in chosen.values()}))
+            self.settle_run(title.id, {"up": "Your file", "own": "The file you have"}.get(folder.split("-")[0], about["heading"]) + " " + kinds, self.fit_words(title, chosen, len(wanted)), "Agrees" if agreed else "Not used" if alone else "Chosen by you")
             for path, result in chosen.items():
                 speed, shift = result["speed"], result["shift"]
                 data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], lambda t: t * speed + shift)
@@ -948,15 +1126,26 @@ class App:
             self.store.write("UPDATE titles SET state = 'saving', again = 0, redo = ? WHERE id = ?", int(title.redo and len(chosen) < len(wanted) and bool(only)), title.id)
         return len(chosen)
 
+    def settle_run(self, title, download, timing, ai):
+        """Several downloads may have been compared, so show the stages of the one that is used."""
+        ident, steps = self.store.one("SELECT id, steps FROM runs WHERE title = ? AND state = 'open'", title)
+        steps, now = json.loads(steps), time.time()
+        for name, text in (("download", download), ("timing", timing), ("ai", ai)):
+            steps[name] = {"text": text, "at": steps.get(name, {}).get("at") or (now if name == "ai" else 0)}
+        if ai == "Chosen by you":
+            steps["ai"]["at"] = now
+        self.store.write("UPDATE runs SET stage = 'done', steps = ? WHERE id = ?", json.dumps(steps), ident)
+
     def skip(self, title):
         """Leave a title as it is: no more searching, and no more questions about the files it has."""
         with self.store.together():
             self.store.write("DELETE FROM tasks WHERE title = ?", title)
+            self.store.write("DELETE FROM runs WHERE title = ? AND state != 'done'", title)
             self.store.write("INSERT OR REPLACE INTO accepted SELECT server, path, problem FROM videos WHERE title = ? AND problem != '' AND stamp != ''", title)
             self.store.write("UPDATE videos SET problem = '' WHERE title = ? AND stamp != ''", title)
             self.store.write("UPDATE titles SET state = CASE WHEN redo THEN '' ELSE 'skipped' END, again = 0, redo = 0 WHERE id = ?", title)
         if self.working and self.working["id"] == title:
-            self.stop()
+            self.interrupt()
 
     def upload(self, title, name, raw):
         """A subtitle from the user. Raises Unusable at once if it can't be opened."""
@@ -1049,6 +1238,9 @@ class App:
     def heading(title):
         return title.name + ("" if title.season < 0 else ", specials" if title.season == 0 else f", season {title.season}")
 
+    def version_of(self, title):
+        return listed(collections.Counter(version(path) for path, in self.store.read("SELECT path FROM videos WHERE title = ?", title)))
+
     def pause(self, server, on):
         paused = set(self.store.setting("paused", [])) - {server} | ({server} if on else set())
         self.store.set("paused", sorted(paused))
@@ -1062,8 +1254,9 @@ class App:
         busy = {title for title, kind in read("SELECT title, kind FROM tasks") if kind != "online" or title not in put_off}
         count, zh, en = self.store.one("SELECT count(*), sum(zh = 'file'), sum(en = 'file') FROM videos")
         total = dict(read("SELECT title, count(*) FROM videos GROUP BY title"))
-        lacking, problems = collections.Counter(), collections.defaultdict(list)
-        for title, state, problem in read("SELECT title, zh, problem FROM videos WHERE (zh = '' OR problem != '') AND stamp != ''"):
+        lacking, problems, paths = collections.Counter(), collections.defaultdict(list), collections.defaultdict(set)
+        for title, state, problem, path in read("SELECT title, zh, problem, path FROM videos WHERE (zh = '' OR problem != '') AND stamp != ''"):
+            paths[title].add(path)
             if problem:
                 problems[title].append(problem)
             else:
@@ -1071,9 +1264,10 @@ class App:
         versions = collections.defaultdict(collections.Counter)
         for title, path in read("SELECT title, path FROM videos"):
             versions[title][version(path)] += 1
-        found = collections.Counter()
+        found, compared = collections.Counter(), collections.defaultdict(list)
         for title, results in read("SELECT title, results FROM candidates"):
-            found[title] += any(self.usable(r) for r in json.loads(results).values())
+            compared[title].append(json.loads(results))
+            found[title] += any(self.usable(r) for r in compared[title][-1].values())
         choose, missing, hand, asked = [], [], [], self.judge_is() != "ai"
         for row in read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
             title = Title(*row)
@@ -1088,6 +1282,7 @@ class App:
                     "No Chinese" if title.season < 0 else f"{amount(lacking[title.id], 'episode')} without Chinese")
                 choose.append(entry)
             elif (lacking[title.id] or bad) and title.state != "saving":
+                entry.update(undecided=self.undecided(title.id, compared[title.id], paths[title.id]) if title.state != "skipped" else "", searched=bool(title.searched), again=title.again)
                 entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
                 if title.id not in busy and (title.id in put_off or title.state == "none"):  # the user may be able to get one
                     hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "imdb": title.imdb})
@@ -1107,7 +1302,7 @@ class App:
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?)", shut or 1e12)[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "options": self.options(),
-                "ai": self.ai.about(), "events": self.latest(15)}
+                "ai": self.ai.about(), "solver": self.site.about(), "progress": self.progress(shut, quiet), "events": self.latest(15)}
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""
@@ -1230,6 +1425,7 @@ class App:
                 rows = self.store.read("SELECT server, path, since FROM refresh")
                 if time.time() - checked > 600 or self.jellyfin_state in ("checking", "no key"):
                     self.jellyfin_state, checked = self.jellyfin.state(), time.time()
+                    self.site.test()
                 if rows and self.jellyfin_state == "connected":
                     unknown = set(self.jellyfin.refresh([(server, path) for server, path, _ in rows]))
                     for server, path, since in rows:
@@ -1262,8 +1458,16 @@ class App:
         with self.store.together():
             self.store.write("DELETE FROM events WHERE id <= (SELECT max(id) - 500 FROM events)")
             self.store.write("DELETE FROM drops WHERE at < ?", time.time() - 7 * 86400)
+            self.store.write("DELETE FROM runs WHERE title NOT IN (SELECT title FROM videos) AND state != 'done'")
             self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
                              "AND title NOT IN (SELECT id FROM titles WHERE redo)")
+
+    def use_solver(self, address):
+        """Another FlareSolverr, or none. What waited for a browser is tried again if it answers."""
+        self.site.connect(address)
+        self.store.set("solver", self.site.solver)
+        if self.site.state == "connected":
+            self.resume()
 
     def start(self):
         for ident, in self.store.read("SELECT id FROM titles WHERE state = 'saving'"):

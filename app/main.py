@@ -120,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.look(HERE, query["path"], int(query.get("turn", 0)))
         if path == "/api/history":
             return app.history(self.engine.history())
+        if path == "/api/runs":
+            return {"runs": app.runs(float(query.get("before", 0)))}
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
         name = "index.html" if path == "/" else path[1:]
@@ -149,8 +151,8 @@ class Handler(BaseHTTPRequestHandler):
             app.search([int(i) for i in given["titles"]])
         elif path == "/api/redo":
             app.redo(int(given["title"]))
-        elif path == "/api/stop":
-            app.stop()
+        elif path == "/api/hold":
+            app.hold(bool(given["on"]))
         elif path == "/api/resume":
             app.resume()
         elif path == "/api/use":
@@ -176,6 +178,12 @@ class Handler(BaseHTTPRequestHandler):
             self.engine.try_now()
             app.ai_changed()
             return app.ai.about()
+        elif path == "/api/solver":
+            try:
+                app.use_solver(str(given["address"]))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.site.about()
         elif path == "/api/settings":
             app.choose_options(given)
         elif path == "/api/key":
@@ -219,6 +227,9 @@ def main():
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
     app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai)
+    if app.store.setting("solver") is not None:  # what was saved on the Settings page counts for more
+        app.site.solver = app.store.setting("solver")
+        app.site.state = "checking" if app.site.solver else "off"
     app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
