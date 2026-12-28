@@ -261,10 +261,16 @@ class App:
         return approve if approve != "ai" or self.ai.ready else "me"
 
     def review_waiting(self):
-        """Let the AI look at what is still waiting for the user."""
+        """Let the AI look at what is still waiting for the user, and at what an error kept it from."""
         if self.judge_is() == "ai":
-            for title, in self.store.read("SELECT id FROM titles WHERE state = 'choose' AND NOT redo"):
-                self.add_task(title, "review", "online")
+            for title, state in self.store.read("SELECT id, state FROM titles WHERE state IN ('choose', 'none') AND NOT redo"):
+                if state == "choose" or any(self.sure(r) and self.hopeful(r) for row in self.choices(title) for r in row[4].values()):
+                    self.add_task(title, "review", "online")
+
+    @staticmethod
+    def hopeful(result):
+        """The AI didn't read it yet, or agreed with it."""
+        return not result.get("review") or result["review"]["ok"]
 
     def ai_changed(self):
         self.store.write("UPDATE tasks SET after = 0 WHERE kind = 'review'")
@@ -1232,7 +1238,7 @@ class App:
             return {**found, "text": " · ".join(filter(None, words)), "state": "added"}
         if not wanted:
             return {**found, "text": "Chinese is in place here", "state": "added"}
-        if any(self.sure(r) and not r.get("review") for r in results) and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", ident):
+        if any(self.sure(r) and self.hopeful(r) for r in results) and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", ident):
             return {**found, "text": "The AI checks it next" if self.ai.state == "connected" else "It waits until the AI can check it"}
         if title.state == "choose":
             return {**found, "text": "It's up to you", "state": "look"}
@@ -1241,7 +1247,7 @@ class App:
         gap = next((long_gap(r["missing"], r.get("until") or r["ends"]) for r in results if r["verdict"] == "fits" and not self.sure(r)), None)
         if gap and not any(r.get("review") for r in results):  # perhaps only a song, but the user should know
             return {**found, "text": f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}", "state": "look"}
-        why = [r["review"]["why"] for r in results if r.get("review")]
+        why = [r["review"]["why"] for r in results if r.get("review") and not r["review"]["ok"]]
         return {**found, "text": f"The AI isn't convinced: {why[0]}" if why else title.note or "It doesn't fit this version", "state": "look" if results else "problem"}
 
     # --- choosing -------------------------------------------------------------------------------

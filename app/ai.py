@@ -145,8 +145,8 @@ class AI:
                 # an AI that wants to help may put a line where it fits better, and then its answer says nothing about this moment
                 read[int(m["n"]) - 1] = copy, str(m.get("match", "")).strip().lower() if not sent or same_line(copy, sent) else "lost"
         words = [str(word) for word in found["words"][:20]] if isinstance(found.get("words"), list) else []
-        shown = "".join(copy for copy, _ in read.values())  # only words that really are in the lines count
-        self.heard = [word for word in dict.fromkeys(words) if len(word) > 1 and word in shown and word not in TAIWANESE] if str(found.get("wording", "")).strip().lower() == "mainland" else []
+        spoken = "".join(copy for copy, _ in read.values())  # only words that really are in the lines count
+        self.heard = [word for word in dict.fromkeys(words) if len(word) > 1 and word in spoken and word not in TAIWANESE] if str(found.get("wording", "")).strip().lower() == "mainland" else []
         return read, str(found.get("kind", "")).strip().lower(), found.get("clean") is not False
 
     def chat(self, content):
