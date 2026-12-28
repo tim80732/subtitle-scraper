@@ -3,7 +3,7 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
-## Not released yet
+## 1.2.3 — 2026-12-28
 
 - Without a subtitle in the video, timing is compared with the English sound if there is one. Before, it was always the first
   audio track, which can be a dub in another language.
