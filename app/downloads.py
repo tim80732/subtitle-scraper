@@ -272,7 +272,9 @@ def best_for(folder, files, reference, wanted, season):
             continue
         result = {**compare(reference, lines), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
         del result["parts"]  # worked out again when someone wants to see them
-        rank = (ORDER[result["verdict"]], len(result["missing"]), len(item["remarks"]), -result["strength"])
+        # of those that don't fit, the one that comes nearest, because the user may still want it
+        near = 0 if ORDER[result["verdict"]] < 2 else -result["good"] / max(1, result["points"])
+        rank = (min(ORDER[result["verdict"]], 2), near, len(result["missing"]), len(item["remarks"]), -result["strength"])
         if best is None or rank < best[0]:
             best = (rank, result)
     return best and best[1]

@@ -5,6 +5,10 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## 1.2.1 — 2026-12-28
 
+- **Overview** (before: Progress) shows how many of your movies and episodes have Chinese, and has a search for your library.
+  **Find subtitle** works for every title. If it has Chinese already, that stays until you choose another.
+- **Clean up** takes adverts and marks out of a subtitle you already have, and turns ASS into SRT. Words and timing stay, and
+  it can be undone. Type "clean" in the search to see where there is something to clean up.
 - Pages about one title have a button back to the list they were opened from, at the same place on it.
 - Every episode of a season pack has its own line with its own result, Look and Use. The button for several episodes only
   takes those whose timing clearly fits; before, it took unclear ones as well.
@@ -12,6 +16,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   convert the whole video.
 - Marks of whoever made a file are left out at the start, and adverts at the start and the end, also when they are typed letter
   by letter. The translator's name after the last line stays.
+- When a download has several files for an episode and none fits, the one that comes nearest is shown.
 - When every line of a file has Chinese and English together, the English is left out too.
 - A dropped file that didn't fit is no longer listed for a title you skipped.
 

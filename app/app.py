@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS titles(id INTEGER PRIMARY KEY, server TEXT, folder TE
     offer TEXT DEFAULT '{}', searched INTEGER DEFAULT 0, hd TEXT DEFAULT '',
     UNIQUE(server, folder, season));
 CREATE TABLE IF NOT EXISTS videos(server TEXT, path TEXT, title INTEGER, stamp TEXT, zh TEXT, en TEXT, problem TEXT, unsaved INTEGER, ask TEXT DEFAULT '',
-    inside INTEGER DEFAULT 0, PRIMARY KEY(server, path));
+    inside INTEGER DEFAULT 0, marks INTEGER DEFAULT 0, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, kind TEXT, ref TEXT, after REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, source TEXT, folder TEXT, about TEXT, results TEXT);
 CREATE TABLE IF NOT EXISTS refs(server TEXT, path TEXT, stamp TEXT, source TEXT, body TEXT, PRIMARY KEY(server, path));
@@ -223,6 +223,8 @@ class App:
             self.store.write("ALTER TABLE videos ADD COLUMN ask TEXT DEFAULT ''")
         if "inside" not in [column[1] for column in self.store.read("PRAGMA table_info(videos)")]:
             self.store.write("ALTER TABLE videos ADD COLUMN inside INTEGER DEFAULT 0")
+        if "marks" not in [column[1] for column in self.store.read("PRAGMA table_info(videos)")]:
+            self.store.write("ALTER TABLE videos ADD COLUMN marks INTEGER DEFAULT 0")
         if "offer" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN offer TEXT DEFAULT '{}'")
         if "searched" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:  # made before first searches started by themselves
@@ -385,6 +387,9 @@ class App:
             if title not in self.adding.values():
                 self.settle(title)
                 self.finish(title)
+        elif kind == "clean" and ok:
+            self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove"):  # those were answered on the page
             self.event(server, path, message["text"], "bad")
 
@@ -410,8 +415,8 @@ class App:
             self.store.write("UPDATE titles SET offer = '{}', hd = '' WHERE id = ?", title)
         elif accepted and accepted[0] == row["problem"]:
             row = {**row, "problem": ""}
-        self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", server, row["path"], title,
-                         row["stamp"], row["zh"], row["en"], row["problem"], len(row["unsaved"]), row.get("ask", ""), int(row.get("inside", False)))
+        self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", server, row["path"], title,
+                         row["stamp"], row["zh"], row["en"], row["problem"], len(row["unsaved"]), row.get("ask", ""), int(row.get("inside", False)), int(row.get("marks", 0)))
         if row["problem"] != before[1] and row["zh"] == "file" and row["problem"]:
             self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
             self.add_task(title, "own")  # perhaps the file only needs another timing
@@ -498,6 +503,36 @@ class App:
         """The user wants another subtitle than the one that is there. Nothing is replaced until they choose one."""
         self.store.write("UPDATE titles SET redo = 1, seen = '{}' WHERE id = ?", title)
         self.search([title])
+
+    def find_again(self, ident):
+        """Look for a subtitle for any title. If it has Chinese already, that stays until the user chooses another one."""
+        if not self.title(ident):
+            raise Unusable("that title isn't there any more")
+        if self.wanted(ident):
+            self.search([ident])
+        else:
+            self.redo(ident)
+
+    def clean(self, ident):
+        """Take adverts and marks out of the Chinese files of a title. Returns how many files that is for."""
+        rows = self.store.read("SELECT server, path FROM videos WHERE title = ? AND marks > 0 AND stamp != '' ORDER BY path", ident)
+        for server, path in rows:
+            self.send(server, "clean", path)
+        return len(rows)
+
+    def library_of(self, words):
+        """The titles whose name has these words, for the search on the page. "clean" also gives those with something to clean up."""
+        want, tidy = plain(words), words.strip().lower() == "clean"
+        busy = {title for title, kind, after in self.store.read("SELECT title, kind, after FROM tasks") if kind not in ("online", "subhd") or after <= time.time() + SETTLE}
+        rows = self.store.read("SELECT t.*, count(*), sum(v.zh IN ('file', 'inside')), sum(v.marks > 0), sum(v.marks) FROM titles t JOIN videos v ON v.title = t.id GROUP BY t.id "
+                               "ORDER BY t.name COLLATE NOCASE, t.season")
+        found = []
+        for *row, total, good, files, marks in rows:
+            title = Title(*row)
+            if want and want in plain(self.heading(title)) or tidy and files:
+                found.append({"id": title.id, "name": self.heading(title), "version": self.version_of(title.id), "film": title.season < 0, "total": total, "good": good or 0,
+                              "marks": marks or 0, "skipped": title.state == "skipped", "busy": title.id in busy or bool(self.working and self.working["id"] == title.id)})
+        return {"titles": found[:40], "more": max(0, len(found) - 40)}
 
     def hold(self, on):
         """Pause searching, or go on. Everything keeps its place. New imports and what the user asks for are still searched."""
@@ -640,7 +675,7 @@ class App:
                 return self.store.write("DELETE FROM runs WHERE id = ?", ident)
             else:
                 found = self.title(title)
-                state = "action" if found.state == "choose" or json.loads(found.offer or "{}").get("found") or self.undecided(title) or self.other_release(title) or self.refused(found) or json.loads(found.hd or "{}").get("links") else "none"
+                state = "action" if found.redo or found.state == "choose" or json.loads(found.offer or "{}").get("found") or self.undecided(title) or self.other_release(title) or self.refused(found) or json.loads(found.hd or "{}").get("links") else "none"
                 if not steps.get(stage, {}).get("at"):
                     steps[stage] = {"text": "Nothing usable", "at": now}
             self.store.write("UPDATE runs SET state = ?, stage = ?, steps = ?, ended = ? WHERE id = ?", state, stage, json.dumps(steps), now, ident)
@@ -723,7 +758,7 @@ class App:
             found = self.title(title)
             if found:
                 run = runs.get(title) or {"id": 0, "title": title, "name": self.heading(found), "about": self.version_of(title), "ended": 0, "state": "open", "stage": "search", "steps": {}}
-                shown.append({**run, **more})
+                shown.append({**run, **more, "redo": bool(found.redo)})
         ended = [self.run_row(row) for row in self.store.read(
             "SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state != 'open' ORDER BY ended DESC LIMIT 4")]
         return {"clock": now, "waiting": list(dict.fromkeys(title for title, _, _ in tasks if title not in going)), "now": shown, "ended": ended, "held": held,
@@ -1228,7 +1263,10 @@ class App:
 
     def take_back(self, server, path, placed):
         """The user doesn't want a download that was added. The AI must not add it once more."""
-        self.ask(server, "remove", path, placed=placed)
+        answer = self.ask(server, "remove", path, placed=placed)
+        if answer.get("cleaned"):  # the same subtitle as before, only with its marks again
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            return
         title = self.title_id(server, path)
         for ident, results in self.store.read("SELECT id, results FROM candidates WHERE title = ?", title):
             if json.loads(results).get(path, {}).get("used"):
@@ -1307,6 +1345,8 @@ class App:
         folder = "up-" + uuid.uuid4().hex[:12]
         unpack(raw, os.path.join(self.downloads, folder), name)
         self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
+        if not self.wanted(title):  # it has Chinese, which stays until the user chooses this one
+            self.store.write("UPDATE titles SET redo = 1 WHERE id = ?", title)
         self.add_task(title, "upload", json.dumps({"folder": folder, "name": name}))
 
     def chosen(self, ident, path):
@@ -1449,7 +1489,10 @@ class App:
         unread = [{"server": server, "name": short(path), "why": problem} for server, path, problem in
                   read("SELECT server, path, problem FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
         unsaved, paused = dict(read("SELECT server, count(*) FROM videos WHERE unsaved > 0 GROUP BY server")), self.store.setting("paused", [])
-        return {"counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
+        films, ready, episodes, done = self.store.one("SELECT sum(path LIKE 'movies/%'), sum(path LIKE 'movies/%' AND zh IN ('file', 'inside')), sum(path LIKE 'tv/%'), "
+                                                      "sum(path LIKE 'tv/%' AND zh IN ('file', 'inside')) FROM videos")
+        return {"have": {"films": films or 0, "films_done": ready or 0, "episodes": episodes or 0, "episodes_done": done or 0},
+                "counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
                 "name": self.name,
                 "library": [{"working": self.connected(name), "paused": name in paused,
                              "unsaved": unsaved.get(name, 0), **info["state"],
@@ -1489,6 +1532,7 @@ class App:
         sources = {source for source, in self.store.read(
             "SELECT r.source FROM refs r JOIN videos v ON v.server = r.server AND v.path = r.path WHERE v.title = ?", ident)}
         return {"id": ident, "name": self.heading(title), "server": title.server, "state": title.state, "note": title.note, "film": title.season < 0,
+                "marks": self.store.one("SELECT coalesce(sum(marks), 0) FROM videos WHERE title = ?", ident)[0],
                 "redo": bool(title.redo), "connected": self.connected(title.server),
                 "searched": title.seen != "{}", "imdb": title.imdb, "total": self.store.one("SELECT count(*) FROM videos WHERE title = ?", ident)[0],
                 "version": listed(collections.Counter(version(path) for path, in self.store.read("SELECT path FROM videos WHERE title = ?", ident))),

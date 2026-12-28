@@ -94,7 +94,7 @@ function route() {
 }
 
 // Pages about one title are opened from a list, and Back leads there again, to the same place on it.
-const NAMES = { '': 'Progress', choose: 'Need action', lost: 'Not found', skipped: 'Skipped', history: 'History' };
+const NAMES = { '': 'Overview', choose: 'Need action', lost: 'Not found', skipped: 'Skipped', history: 'History' };
 const inside = hash => /^#\/(choose|label)\/./.test(hash);
 let here = null, back = { hash: '#/choose', y: 0 }, restore = 0;
 
@@ -230,7 +230,7 @@ function drawNow(data, found) {
   for (const run of progress.now) {
     const acts = run.until ? (run.kind === 'review' ? goTo('Decide myself', run.title) : tryNow())
       : [run.kind !== 'add' && skip(run.title), ['online', 'subhd'].includes(run.kind) && !progress.held && button('Pause', does(() => call('api/hold', { on: true })), { key: 'hold' })];
-    cards.push(drawRun(run, run.why || run.about, acts, run.stage === 'timing' && reading && el('div', { className: 'track', key: 'slow' }, el('div'))));
+    cards.push(drawRun(run, run.why || (run.redo ? 'Looking for another subtitle · the one you have stays until you choose' : run.about), acts, run.stage === 'timing' && reading && el('div', { className: 'track', key: 'slow' }, el('div'))));
   }
   const waiting = progress.waiting.length, card = (name, details, act) => cards.push(el('div', { className: 'card' }, el('div', { className: 'line' },
     el('div', { className: 'grow' }, el('div', { className: 'name' }, name), sub(details)), act)));
@@ -271,7 +271,7 @@ function drawCompleted({ done }) {
   for (const run of completed.values()) if (run.ended >= oldest) completed.delete(run.id);  // it may have been taken back
   for (const run of first) completed.set(run.id, run);
   const held = new Set([...holding.values()].map(({ run }) => run.id)), list = [...completed.values()].sort((a, b) => b.ended - a.ended);
-  return fold('completed', `Completed (${done.count})`, [
+  return fold('completed', `Recently added (${done.count})`, [
     list.filter(run => !held.has(run.id)).map(run => {
       const link = el('a', { className: 'name', href: titleLink(run.title), key: 'done' + run.id }, run.name), head = [el('span', { className: 'grow' }, link, ' ', el('span', { className: 'sub' }, run.about)), el('span', { className: 'sub' }, when(run.ended, true))];
       if (!narrow.matches) return el('div', { className: 'one' }, el('div', { className: 'line' }, head), drawStages(run));
@@ -284,14 +284,37 @@ function drawCompleted({ done }) {
   ]);
 }
 
+// The search in the library. Its field and results stay the same elements, so that typing isn't disturbed when the page is drawn again.
+const hits = el('div', { className: 'hits' }), finder = el('input', { type: 'search', className: 'find', placeholder: 'Search your movies and shows', 'aria-label': 'Search your movies and shows',
+  autocomplete: 'off', spellcheck: false, key: 'finder', oninput: () => { clearTimeout(typing); typing = setTimeout(findTitles, 200); } });
+let typing = 0;
+
+async function findTitles() {
+  const words = finder.value.trim();
+  if (!words) { hits.replaceChildren(); return; }
+  try {
+    const { titles, more } = await call('api/library?q=' + encodeURIComponent(words));
+    if (words !== finder.value.trim()) return;
+    const act = (text, address, title, message) => button(text, does(async () => { const answer = await call(address, { title: title.id }); findTitles(); return message(answer); }), { key: text + title.id, 'aria-label': `${text}: ${title.name}` });
+    const how = title => (title.good === title.total ? tag('Has Chinese', 'ok') : title.film ? tag('No Chinese', 'warn') : tag(`${title.good} of ${amount(title.total, 'episode')}`, 'warn'));
+    fill(hits, [rows(titles.map(title => row(title.name, titleLink(title.id), [title.version, title.skipped && 'skipped', title.marks > 0 && 'has adverts or marks in it'], how(title),
+      title.busy ? tag('Searching') : [title.marks > 0 && act('Clean up', 'api/clean', title, ({ files }) => `Cleaning up ${amount(files, 'file')}. You can undo it in History`),
+        act('Find subtitle', 'api/find', title, () => (title.good === title.total ? 'Searching. The subtitle you have stays until you choose another' : 'It is searched next'))])),
+    'Nothing in your library with that name.'), more > 0 && sub(`and ${more} more. Type more of the name`)]);
+  } catch (error) { hits.replaceChildren(sub(error instanceof TypeError ? "The app doesn't answer" : error.message)); }
+}
+
 function drawProgress(data) {
+  if (finder.value.trim()) findTitles();
   const { progress } = data, found = sorted(data), few = 8;
   const now = drawNow(data, found), number = (name, value, look) => el(look ? 'a' : 'div', { className: 'tile' + (look && value ? ' act' : ''), ...(look ? { href: '#/choose', key: 'tile' } : {}) }, el('div', { className: 'sub' }, name), el('b', {}, value));
   const all = new Map([...data.choose, ...data.hand.titles, ...data.missing].map(title => [title.id, title]));
   const waiting = progress.waiting.map(id => all.get(id)).filter(Boolean), list = opened.has('allwaiting') ? waiting : waiting.slice(0, few);
   return [
-    el('div', { className: 'tiles four' }, number('Waiting', progress.waiting.length), number('In progress', progress.now.length), number('Need action', found.action, true), number('Completed', progress.done.count)),
-    now, drawLibrary(data),
+    el('div', { className: 'tiles four' }, number('Waiting', progress.waiting.length), number('In progress', progress.now.length), number('Need action', found.action, true),
+      el('div', { className: 'tile wide' }, el('div', { className: 'sub' }, 'Completed'), el('div', { className: 'have' },
+        el('div', {}, el('b', {}, data.have.films_done), sub(`of ${amount(data.have.films, 'movie')}`)), el('div', {}, el('b', {}, data.have.episodes_done), sub(`of ${amount(data.have.episodes, 'episode')}`))))),
+    finder, hits, now, drawLibrary(data),
     waiting.length > 0 && fold('waiting', `Waiting (${progress.waiting.length})`, [
       list.map(title => row(named(title), titleLink(title.id), [title.version, !title.film && !title.episodes && (title.count === title.total ? `all ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`)], skip(title.id))),
       waiting.length > few && el('div', { className: 'line' }, button(opened.has('allwaiting') ? 'Show fewer' : `Show all ${waiting.length}`,
@@ -370,7 +393,7 @@ function drawLost(data) {
     drawDrop(data)],
     unsearched.length > 0 && [el('div', { className: 'head' }, el('h3', {}, 'Not searched yet'), r3sub && unsearched.length > 1 && button(`Search all ${unsearched.length}`, does(async () => {
       await searchFor(unsearched);
-      return 'Searching. You can follow it under Progress';
+      return 'Searching. You can follow it under Overview';
     }), { key: 'all' })), rows(unsearched.map(title => row(named(title), titleLink(title.id), place(title), r3sub && again(title, 'Search'), skip(title.id))))],
     !lost.length && !unsearched.length && [el('h3', {}, 'Not found'), rows([], 'Nothing here.')],
   ];
@@ -451,7 +474,10 @@ function drawTitle(title) {
   if (!title.videos.length) {
     if (title.labels.length) return parts;
     parts.push(el('p', { className: 'buttons' }, title.reading ? "The AI still has to look at a Chinese track in here." : 'Chinese is in place here.'),
-      el('div', { className: 'buttons' }, go('Look for a different one', 'api/redo', { title: title.id }, 'Searching. The subtitle you have stays until you choose another')));
+      el('div', { className: 'buttons' }, !title.busy && go('Find subtitle', 'api/find', { title: title.id }, 'Searching. The subtitle you have stays until you choose another'),
+        title.marks > 0 && go('Clean up', 'api/clean', { title: title.id }, 'Cleaning up. You can undo it in History')),
+      title.marks > 0 && sub('It has adverts or marks of whoever made it in it. Clean up takes only those out'),
+      drawUpload(title));
     return parts;
   }
   if (title.busy) parts.push(el('div', { className: 'card buttons' }, el('div', { className: 'grow' }, title.busy === 'waiting' ? 'Waiting for its turn…' : title.busy[0].toUpperCase() + title.busy.slice(1) + '…')));
@@ -686,7 +712,7 @@ function drawHistory(data) {
     ...done.map(entry => [entry.at, () => row(entry.name, '', entry.state === 'unsure' ? [entry.tracks.map(track => `Track ${track.number}`).join(', '), "the AI couldn't tell which Chinese it is", when(entry.at)]
       : [...entry.tracks.map(change), by(entry), when(entry.at)],
       tag({ unsure: 'Left as it is', done: 'Label changed', undone: 'Undone', old: 'Replaced since' }[entry.state], entry.state === 'done' ? 'ok' : ''), entry.state === 'done' ? undo(entry) : ['unsure', 'undone'].includes(entry.state) && look(entry))]),
-    ...data.added.map(entry => [entry.at, () => row(entry.name, '', ['Chinese added', entry.source, when(entry.at)], tag(entry.state === 'done' ? 'Added' : 'Undone', entry.state === 'done' ? 'ok' : ''),
+    ...data.added.map(entry => [entry.at, () => row(entry.name, '', [entry.source.startsWith('cleaned up') ? 'Chinese ' + entry.source : ['Chinese added', entry.source], when(entry.at)], tag(entry.state === 'done' ? (entry.source.startsWith('cleaned up') ? 'Cleaned up' : 'Added') : 'Undone', entry.state === 'done' ? 'ok' : ''),
       entry.state === 'done' && button('Undo', does(async () => { await call('api/remove', { path: entry.path, placed: entry.id }); return 'Taken back. What was there before is in place again'; }), { key: 'remove' + entry.id }))]),
     ...data.events.map(event => [event.at, () => row(event.name, event.title && titleLink(event.title), [event.text, when(event.at)],
       tag({ ok: 'Saved', warn: 'Partly done', bad: 'Problem' }[event.tone], event.tone === 'ok' ? '' : event.tone))]),

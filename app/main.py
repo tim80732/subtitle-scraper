@@ -124,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.history(self.engine.history())
         if path == "/api/runs":
             return {"runs": app.runs(float(query.get("before", 0)))}
+        if path == "/api/library":
+            return app.library_of(query.get("q", "")[:100])
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
         name = "index.html" if path == "/" else path[1:]
@@ -153,6 +155,10 @@ class Handler(BaseHTTPRequestHandler):
             app.search([int(i) for i in given["titles"]])
         elif path == "/api/redo":
             app.redo(int(given["title"]))
+        elif path == "/api/find":
+            app.find_again(int(given["title"]))
+        elif path == "/api/clean":
+            return {"files": app.clean(int(given["title"]))}
         elif path == "/api/hold":
             app.hold(bool(given["on"]))
         elif path == "/api/resume":

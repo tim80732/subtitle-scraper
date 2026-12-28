@@ -24,7 +24,7 @@ from ai import NoAnswer, decide
 from mkv import Mkv, NotIndexed
 from reference import excerpt, from_file, glimpses, lines_by_index, list_tracks, pictures, probe, reference, side_by_side, subtitles
 from store import Store
-from subs import decode, parse, write_srt
+from subs import decode, marked, parse, rewrite, write_srt
 from timing import trouble
 from tracks import PICTURE, TEXT, classify, pick, script_of
 
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, body T
 CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, nth INTEGER, number INTEGER, kind TEXT, old TEXT, who TEXT, at REAL,
     state TEXT, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS placed(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, name TEXT, sha256 TEXT, away TEXT, source TEXT, at REAL, state TEXT);
+CREATE TABLE IF NOT EXISTS marks(path TEXT PRIMARY KEY, stamp TEXT, count INTEGER);
 """
 
 
@@ -222,7 +223,44 @@ class Engine:
         if new != old:
             self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?)", relative, *new)
         return {"path": relative, "stamp": stamp, "zh": have["zh"], "en": have["en"], "problem": problem, "unsaved": unsaved,
-                "inside": any(kind == "zh" for _, kind in inside), "ask": self.question(relative, tracks, known, have["zh"])}
+                "inside": any(kind == "zh" for _, kind in inside), "marks": self.markings(full, relative, beside), "ask": self.question(relative, tracks, known, have["zh"])}
+
+    def markings(self, full, relative, beside):
+        """How many lines of the Chinese file are adverts or marks of whoever made it, looked up once for every version. At least 1 for an ASS file."""
+        name = beside["zh"][0] if beside["zh"] else ""
+        kind = name.rsplit(".", 1)[-1].lower()
+        if kind not in ("srt", "ass", "ssa"):
+            return 0
+        path = os.path.join(os.path.dirname(full), name)
+        info = os.stat(path)
+        stamp, row = f"{name}:{info.st_size}:{info.st_mtime_ns}", self.store.one("SELECT stamp, count FROM marks WHERE path = ?", relative)
+        if row and row[0] == stamp:
+            return row[1]
+        count = 0
+        with contextlib.suppress(ValueError, IndexError):  # an empty or damaged file
+            with open(path, "rb") as f:
+                lines = parse(f.read(20_000_000), kind)
+            count = max(len(marked(lines)) if lines else 0, kind != "srt")
+        self.store.write("INSERT OR REPLACE INTO marks VALUES(?, ?, ?)", relative, stamp, int(count))
+        return int(count)
+
+    def clean(self, relative, _):
+        """Take adverts and marks out of the Chinese file, and make it an SRT. Words and timing stay. The old file is kept, so it can be undone."""
+        full, beside = self.full(relative), self.beside(relative)
+        if not self.markings(full, relative, beside):
+            raise Trouble("there is nothing to clean up any more")
+        old = beside["zh"][0]
+        with open(os.path.join(os.path.dirname(full), old), "rb") as f:
+            raw = f.read()
+        kind = old.rsplit(".", 1)[1].lower()
+        gone, new = len(marked(parse(raw, kind))), rewrite(raw, kind, lambda when: when)
+        if not parse(new, "srt"):
+            raise Trouble("nothing would be left of this subtitle")
+        name, away = self.place(relative, "zh-TW", "srt", new, [old])
+        words = ", ".join(filter(None, (f"{gone} line{'' if gone == 1 else 's'} left out" if gone else "", "saved as SRT" if kind != "srt" else "")))
+        self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, hashlib.sha256(new).hexdigest(),
+                         json.dumps([away, [old]]), "cleaned up: " + words, time.time())
+        return {"video": self.update(relative), "words": words}
 
     def tracks_of(self, relative):
         """(tracks, what is known about them) as update() stored them."""
@@ -291,6 +329,7 @@ class Engine:
                 if known[path] in new:  # it was only renamed
                     self.store.write("UPDATE labels SET path = ? WHERE path = ?", new[known[path]], path)
                 self.store.write("DELETE FROM placed WHERE path = ?", path)
+                self.store.write("DELETE FROM marks WHERE path = ?", path)
                 self.store.write("DELETE FROM videos WHERE path = ?", path)
             self.store.set("scanned", time.time())
         self.nudge()
@@ -419,7 +458,7 @@ class Engine:
 
     def remove(self, relative, body):
         """Take back a download that was added, and put what it replaced in its place again."""
-        row = self.store.one("SELECT name, sha256, away FROM placed WHERE id = ? AND path = ? AND state = 'done'", body["placed"], relative)
+        row = self.store.one("SELECT name, sha256, away, source FROM placed WHERE id = ? AND path = ? AND state = 'done'", body["placed"], relative)
         if not row:
             raise Trouble("that can't be undone any more")
         (name, digest, (away, old)), folder = (row[0], row[1], json.loads(row[2])), os.path.dirname(self.full(relative))
@@ -438,7 +477,7 @@ class Engine:
                 shutil.copyfile(os.path.join(away, one), os.path.join(folder, one))
                 os.chmod(os.path.join(folder, one), 0o666)
         self.store.write("UPDATE placed SET state = 'undone' WHERE id = ?", body["placed"])
-        return {"video": self.update(relative)}
+        return {"video": self.update(relative), "cleaned": row[3].startswith("cleaned up")}
 
     def reference(self, relative, body):
         full, row, beside = self.full(relative), self.update(relative), self.beside(relative)
@@ -723,7 +762,7 @@ class Engine:
     # --- doing the work -------------------------------------------------------------------------
     WORK = {"scan": {"scan": "looking for new videos"},
             "quick": {"add": "saving the Chinese subtitle", "look": "reading a few subtitle pictures",
-                      "peek": "reading a few subtitle pictures", "label": "updating", "remove": "taking a subtitle back", "undo": "putting the old label back", "forget": "stopping"},
+                      "peek": "reading a few subtitle pictures", "label": "updating", "clean": "cleaning up a subtitle", "remove": "taking a subtitle back", "undo": "putting the old label back", "forget": "stopping"},
             "labels": {"identify": "finding out which Chinese it has", "relabel": "correcting a label"},
             "slow": {"save": "saving built-in subtitles", "reference": "finding out when people talk"}}
 
