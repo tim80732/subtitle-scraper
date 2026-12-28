@@ -5,7 +5,7 @@ const page = document.querySelector('#page'), lost = document.querySelector('#lo
 let shown = '', timer = 0, noteTimer = 0;
 const opened = new Set(), picked = {}, episodes = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
-let draft = null, solverDraft = null;  // what was typed in the settings but not saved yet
+let draft = null, solverDraft = null, jellyfinDraft = null;  // what was typed in the settings but not saved yet
 
 // --- small helpers ----------------------------------------------------------------------------
 function el(tag, props, ...kids) {
@@ -83,7 +83,7 @@ const views = {
   history: { load: () => call('api/history'), draw: drawHistory },
   settings: {
     load: () => call('api/state'), draw: drawSettings,
-    matters: data => [data.options, data.jellyfin, data.ai, data.solver],
+    matters: data => [data.options, data.jellyfin_about, data.ai, data.solver, data.counts.videos],
   },
 };
 
@@ -642,15 +642,12 @@ function drawHistory(data) {
 }
 
 // --- settings ---------------------------------------------------------------------------------
-const keyField = el('input', { type: 'password', autocomplete: 'off', placeholder: 'Paste the key here', key: 'keyfield', 'aria-label': 'Jellyfin API key' });
-
 function drawSettings(data) {
   const { options } = data, change = given => call('api/settings', given).then(() => refresh(true), error => say(error.message));
   const setting = (name, details, field) => el('label', { className: 'line' }, el('div', { className: 'grow' }, name, sub(details)), field);
   const check = (name, checked, given) => el('input', { type: 'checkbox', checked, key: name, onchange: event => change(given(event.target.checked)) });
   const select = (name, value, choices, given) => el('select', { key: name, onchange: event => change(given(event.target.value)) },
     choices.map(([key, text]) => el('option', { value: key, selected: key === value }, text)));
-  const connection = { connected: ['Connected', 'ok'], 'no key': ['Needs a key', 'warn'], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] }[data.jellyfin];
   const links = el('div', {}, button('Show the link', async () => {
     try {
       const { link } = await call('api/links');
@@ -681,17 +678,37 @@ function drawSettings(data) {
     el('h3', {}, 'Library'),
     el('div', { className: 'rows' }, row('Look for new videos', '', ['Also done by itself every day at 05:20'], button('Look now', does(async () => { await call('api/scan', {}); return 'Looking'; })))),
     el('h3', {}, 'Jellyfin'),
-    el('div', { className: 'rows' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, 'Shows a new subtitle without a library scan',
-      sub('Make a key in Jellyfin under Dashboard, API Keys. It stays on the server and is never shown again'),
-      el('div', { className: 'field' }, keyField, button('Save', does(async () => {
-        const { jellyfin } = await call('api/key', { key: keyField.value });
-        keyField.value = '';
-        return { connected: 'Jellyfin is connected', 'key refused': 'Jellyfin refused this key' }[jellyfin] || "Saved, but Jellyfin can't be reached";
-      }), { key: 'savekey' }))), tag(...connection))),
+    drawJellyfin(data.jellyfin_about, data.counts.videos),
     el('h3', {}, 'Radarr and Sonarr'),
     el('div', { className: 'rows' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, 'Tells the app about a new video right away',
       sub('Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))),
   ];
+}
+
+function drawJellyfin(jellyfin, videos) {
+  const states = { connected: ['Connected', 'ok'], 'no key': ['Needs an address and a key', 'warn'], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] };
+  const now = { address: jellyfin.address, key: '', folder: jellyfin.folder, ...jellyfinDraft }, connected = jellyfin.state === 'connected';
+  const field = (name, label, placeholder) => el('input', { type: name === 'key' ? 'password' : 'text', value: now[name], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
+    key: 'jellyfin' + name, oninput: event => { jellyfinDraft = { ...jellyfinDraft, [name]: event.target.value }; } });
+  const line = (label, details, input, more) => el('div', { className: 'line wide' }, el('div', { className: 'grow' }, label, sub(details), more), input);
+  const byHand = el('details', { className: 'how', open: opened.has('jellyfinhow'), ontoggle: event => { if (event.target.open) opened.add('jellyfinhow'); else opened.delete('jellyfinhow'); } },
+    el('summary', { key: 'jellyfinhow' }, 'How to find it yourself'),
+    el('ol', { className: 'sub' }, el('li', {}, 'In Jellyfin, open any film that is on this server.'), el('li', {}, 'Open its ⋮ menu and choose Media Info.'),
+      el('li', {}, 'Look at Path, for example ', el('code', {}, el('b', {}, '/data/media'), '/movies/Tenet (2020)/Tenet (2020).mkv')),
+      el('li', {}, 'Copy only the part before /movies or /tv. Here that is ', el('code', {}, el('b', {}, '/data/media')))));
+  const matched = connected && jellyfin.found !== null && (jellyfin.found ? sub(`Jellyfin has ${jellyfin.found} of ${amount(videos, 'video')} there, for example ${jellyfin.example}`)
+    : sub(jellyfin.folder ? 'None of your videos is in that folder in Jellyfin. Empty the field and save, and the app looks for the right one' : "The app couldn't find your videos in Jellyfin. Does a library there have the same files?"));
+  return el('div', { className: 'rows' },
+    line('Address', ['After adding a subtitle, the app asks Jellyfin to look at that one video again. The subtitle then shows up without a library scan'], field('address', 'Address of Jellyfin', 'http://…:8096')),
+    line('API key', ['Make one in Jellyfin under Dashboard, API Keys. It stays on the server and is never shown again'], field('key', 'Jellyfin API key', jellyfin.key ? 'Saved' : 'Paste the key here')),
+    line('Media folder in Jellyfin', ['The same video can have another path in Jellyfin than in this app. With the wrong folder, new subtitles are saved but Jellyfin is never told about them.', 'Leave this empty, and the app finds it by comparing file names'].join(' '),
+      field('folder', 'Media folder in Jellyfin', 'Empty: found by itself'), byHand),
+    el('div', { className: 'line' }, el('div', { className: 'grow' }, tag(...(connected && jellyfin.found === 0 ? ['Connected, but no videos found', 'warn'] : states[jellyfin.state] || [jellyfin.state, 'bad'])), matched),
+      button('Save and test', does(async () => {
+        const { state, found } = await call('api/jellyfin', { address: jellyfin.address, folder: jellyfin.folder, key: '', ...jellyfinDraft });
+        jellyfinDraft = null;
+        return state !== 'connected' ? `Saved, but: ${(states[state] || [state])[0].toLowerCase()}` : found ? 'Jellyfin is connected, and your videos were found' : 'Jellyfin is connected, but your videos were not found there';
+      }), { key: 'savejellyfin' })));
 }
 
 function drawSolver(solver) {

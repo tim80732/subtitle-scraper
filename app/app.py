@@ -208,6 +208,7 @@ class App:
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
         self.failed, self.ticks = set(), 0
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
+        self.matched = None, ""  # how many videos Jellyfin has in its media folder, and the path of one
         if not self.store.setting("runs"):  # what was added before the stages were remembered
             with self.store.together():
                 for title, at, names in self.store.read("SELECT title, max(at), count(DISTINCT name) FROM events WHERE text LIKE 'Chinese added%' AND title > 0 GROUP BY title ORDER BY 2"):
@@ -1301,7 +1302,7 @@ class App:
                             for name, info in sorted(self.servers.items())],
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?)", shut or 1e12)[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
-                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "options": self.options(),
+                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
                 "ai": self.ai.about(), "solver": self.site.about(), "progress": self.progress(shut, quiet), "events": self.latest(15)}
 
     def latest(self, most):
@@ -1433,6 +1434,8 @@ class App:
                         if (server, path) not in unknown or time.time() - since > 86400:
                             self.store.write("DELETE FROM refresh WHERE server = ? AND path = ? AND since = ?", server, path, since)
                 if self.jellyfin_state == "connected" and time.time() - learned > 86400:
+                    for server in list(self.jellyfin.folders):
+                        self.match_jellyfin(server)
                     for (server, folder), imdb in self.jellyfin.shows().items():
                         self.store.write("UPDATE titles SET imdb = ? WHERE server = ? AND folder = ? AND imdb = ''", imdb, server, folder)
                     learned = time.time()
@@ -1461,6 +1464,32 @@ class App:
             self.store.write("DELETE FROM runs WHERE title NOT IN (SELECT title FROM videos) AND state != 'done'")
             self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
                              "AND title NOT IN (SELECT id FROM titles WHERE redo)")
+
+    def jellyfin_about(self):
+        """For the page. The key itself is never shown."""
+        return {"address": self.jellyfin.address, "key": bool(self.jellyfin.key()), "state": self.jellyfin_state, "folder": next(iter(self.jellyfin.folders.values()), ""),
+                "found": self.matched[0], "example": self.matched[1]}
+
+    def use_jellyfin(self, server, address, key, folder):
+        """Another address, key or media folder. An empty folder is looked up in Jellyfin."""
+        self.jellyfin.connect(address, key)
+        self.jellyfin_state, folder = self.jellyfin.state(), folder.strip().rstrip("/")
+        self.jellyfin.folders = {server: folder} if folder else {}
+        self.match_jellyfin(server)
+        self.store.set("jellyfin", {"address": self.jellyfin.address, "folder": self.jellyfin.folders.get(server, "")})
+
+    def match_jellyfin(self, server):
+        """See whether the videos are where the media folder in Jellyfin says."""
+        self.matched = None, ""
+        if self.jellyfin_state == "connected":
+            videos = [path for path, in self.store.read("SELECT path FROM videos WHERE server = ?", server)]
+            try:
+                folder, *self.matched = self.jellyfin.match(videos, self.jellyfin.folders.get(server, ""))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print(f"Jellyfin: {error}", flush=True)
+                return
+            if folder:
+                self.jellyfin.folders = {server: folder}
 
     def use_solver(self, address):
         """Another FlareSolverr, or none. What waited for a browser is tried again if it answers."""

@@ -13,7 +13,9 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Need action** replaces Choose. Titles the AI isn't sure about are listed there too. **Not found** has what was searched
   without a result, and what you skipped.
 - **Pause** replaces Stop: every title keeps its place. New imports and what you ask for yourself are still searched.
-- FlareSolverr can be set, tested and changed on the Settings page. `FLARESOLVERR` still works as the first value.
+- FlareSolverr and Jellyfin can be set, tested and changed on the Settings page. The app finds out by itself how Jellyfin sees
+  the media folder, and shows how many videos it found there. `FLARESOLVERR`, `JELLYFIN` and `JELLYFIN_MEDIA` still work as
+  first values.
 - Skipping the title that is being searched no longer empties the rest of the list.
 
 ## 1.1.0 — 2026-12-27

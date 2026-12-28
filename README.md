@@ -41,9 +41,11 @@ All settings are optional:
 |---|---|
 | `SERVER` | Name shown on the page |
 | `ADDRESS` | Address of this page, used in the link for Radarr and Sonarr |
-| `JELLYFIN` | Address of Jellyfin, so that new subtitles show up without a scan. Its key goes on the Settings page |
-| `JELLYFIN_MEDIA` | How Jellyfin sees the media folder |
-| `FLARESOLVERR` | First address of [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), for example `http://flaresolverr:8191`. What you save on the Settings page counts for more. See Limits |
+| `JELLYFIN` | First address of Jellyfin, so that new subtitles show up without a scan. Better set it on the Settings page, with its key |
+| `JELLYFIN_MEDIA` | First value for how Jellyfin sees the media folder. On the Settings page the app can find it by itself |
+| `FLARESOLVERR` | First address of [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr), for example `http://flaresolverr:8191`. See Limits |
+
+The last three can also be set, tested and changed on the Settings page. What you save there counts for more.
 
 Then open `http://your-server:7790`. The Settings page has the link for Radarr and Sonarr; without it, new videos are found once a day.
 

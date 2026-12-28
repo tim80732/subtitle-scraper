@@ -186,10 +186,13 @@ class Handler(BaseHTTPRequestHandler):
             return app.site.about()
         elif path == "/api/settings":
             app.choose_options(given)
-        elif path == "/api/key":
-            app.jellyfin.set_key(str(given["key"]))
-            app.jellyfin_state = app.jellyfin.state()
-            return {"jellyfin": app.jellyfin_state}
+        elif path == "/api/jellyfin":
+            now = app.jellyfin_about()
+            try:
+                app.use_jellyfin(HERE, str(given.get("address", now["address"])), str(given.get("key", "")), str(given.get("folder", now["folder"])))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.jellyfin_about()
         elif path == "/api/pause":
             app.pause(HERE, bool(given["on"]))
         elif path == "/api/save":
@@ -227,6 +230,9 @@ def main():
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
     app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai)
+    saved = app.store.setting("jellyfin")
+    if saved is not None:
+        app.jellyfin.address, app.jellyfin.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
     if app.store.setting("solver") is not None:  # what was saved on the Settings page counts for more
         app.site.solver = app.store.setting("solver")
         app.site.state = "checking" if app.site.solver else "off"
