@@ -3,6 +3,12 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
+## 1.2.2 — not released yet
+
+- The lists on Overview and History have headings and straight columns.
+- Dates are written as 12/26, with the year if it was long ago.
+- In a narrow window the tabs get a line of their own over the full width, and the numbers on Overview two rows.
+
 ## 1.2.1 — 2026-12-28
 
 - **A bar at the bottom of every page** shows what the app is working on: title, episode, version and stage. Open it to see how

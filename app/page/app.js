@@ -27,10 +27,11 @@ const two = number => String(Math.floor(number)).padStart(2, '0');
 const clock = at => `${Math.floor(at / 3600)}:${two(at / 60 % 60)}:${two(at % 60)}`;
 const tenths = at => { const all = Math.max(0, Math.round(at * 10)); return `${clock(Math.floor(all / 10))}.${all % 10}`; };
 
+const numbers = (date, year) => `${date.getMonth() + 1}/${date.getDate()}${year ? `/${date.getFullYear()}` : ''}`;  // 12/26
 function when(at, exact) {
   const date = new Date(at * 1000), time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   if (date.toDateString() === new Date().toDateString()) return time;
-  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + (exact ? ' ' + time : '');
+  return numbers(date) + (exact ? ' ' + time : '');
 }
 const site = (name, address, props) => el('a', { href: address, target: '_blank', rel: 'noopener', key: name, ...props }, name);
 const SITES = {
@@ -335,8 +336,9 @@ async function findTitles() {
 
 const day = at => {
   const date = new Date(at * 1000), ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at * 1000).setHours(0, 0, 0, 0)) / 86400000);
-  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(ago > 300 ? { year: 'numeric' } : {}) });
+  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : numbers(date, ago > 300);
 };
+const heads = (...names) => el('div', { className: 'hd' }, names.map(name => el('span', {}, name)));
 
 function standing(entry, data, found) {  // how a new video is getting on
   const has = list => list.find(title => title.id === entry.id);
@@ -362,9 +364,9 @@ function drawHome(data) {
     !data.counts.videos && el('div', { className: 'card notice' }, 'Getting to know your library first', sub('This can take a few minutes')),
     !data.options.search_new && el('div', { className: 'card notice' }, 'New videos are not searched by themselves', sub('You can switch that on in Settings')),
     seek, hits,
-    el('div', { id: 'fresh', hidden: words }, el('h3', {}, 'New in your library'), el('div', { className: 'rows fresh' }, newest.length ? (all ? newest : newest.slice(0, few)).map(entry =>
-      el('a', { className: 'new', href: titleLink(entry.id), key: `new${entry.id}@${entry.at}` }, el('time', {}, day(entry.at)), el('span', { className: 't' }, entry.name + (entry.episodes ? ` · ${entry.episodes}` : ''), ' ', el('span', { className: 'kind' }, entry.version)),
-        standing(entry, data, found))) : sub('Movies and episodes that you add from now on are listed here'),
+    el('div', { id: 'fresh', hidden: words }, el('h3', {}, 'New in your library'), el('div', { className: 'rows fresh' }, newest.length > 0 && heads('Title', 'Status', 'Added'), newest.length ? (all ? newest : newest.slice(0, few)).map(entry =>
+      el('a', { className: 'new', href: titleLink(entry.id), key: `new${entry.id}@${entry.at}` }, el('span', { className: 't' }, entry.name + (entry.episodes ? ` · ${entry.episodes}` : ''), ' ', el('span', { className: 'kind' }, el('span', { className: 'small-only' }, day(entry.at) + (entry.version && ' · ')), entry.version)),
+        standing(entry, data, found), el('time', {}, day(entry.at)))) : sub('Movies and episodes that you add from now on are listed here'),
     newest.length > few && el('div', { className: 'line' }, button(all ? 'Show fewer' : 'Show more', () => { if (!opened.delete('allnew')) opened.add('allnew'); refresh(true); }, { className: 'plain', key: 'allnew' })))),
   ];
 }
@@ -787,7 +789,7 @@ function drawHistory(data) {
       el('div', { className: 'in' }, sub(same), many ? el('div', { className: 'undos' }, sorted.map((one, n) => el('div', { title: one.source || '' }, el('span', {}, one.episode || one.name), back(one, n)))) : back(parts[0], 0)));
   };
   return [waiting.length > 0 && [el('h3', {}, 'Waiting'), rows(waiting)], !list.length && [el('h3', {}, 'History'), rows([], 'Nothing yet.')],
-    [...days].map(([name, some]) => [el('h3', {}, name), el('div', { className: 'rows' }, some.map(drawBlock))]),
+    [...days].map(([name, some], n) => [el('h3', {}, name), el('div', { className: 'rows' }, n === 0 && heads('Time', 'Title', 'Status', ''), some.map(drawBlock))]),
     list.length > few && button(shown.length < list.length ? 'Show older' : 'Show fewer', () => { if (!opened.delete('allhistory')) opened.add('allhistory'); refresh(true); }, { className: 'plain', key: 'allhistory' })];
 }
 
