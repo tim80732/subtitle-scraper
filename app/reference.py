@@ -13,6 +13,7 @@ import time
 
 from mkv import SUBTITLE, Mkv, NotIndexed
 from subs import PictureLines, parse, picture
+from timing import correction
 from tracks import COMMENTARY, PICTURE, SDH, TEXT, classify, is_forced
 
 CODECS = {"S_TEXT/UTF8": "subrip", "S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_TEXT/WEBVTT": "webvtt", "S_HDMV/PGS": PICTURE}
@@ -325,6 +326,21 @@ def louder(level):
     spots = numpy.arange(len(level))
     low, high = numpy.maximum(0, spots - wide), numpy.minimum(len(level), spots + wide)
     return level > (total[high] - total[low]) / (high - low) + 3
+
+
+def moved(found, change):
+    """The same lines at other times. change: (speed, shift)"""
+    speed, shift = change
+    return {**found, "source": found["source"] + ", moved to match the sound", "lines": [[round(a * speed + shift, 3), round(b * speed + shift, 3)] for a, b in found["lines"]]}
+
+
+def heard(found, path, run):
+    """(lines that are in step with the sound, what had to be changed for that or None). A subtitle inside a video can be out of step with it.
+
+    The lines of a picture subtitle are shown by their own times, so there the sound itself takes their place."""
+    sound = from_sound(path, run)
+    change = correction(sound, [(a, b) for a, b in found["lines"]])
+    return found if not change else moved(found, change) if found["words"] else sound, change
 
 
 def reference(path, run, english=None):

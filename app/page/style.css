@@ -226,7 +226,46 @@ summary .grow { flex: 1; min-width: 0; }
 #lost { background: var(--bad-back); color: var(--bad); text-align: center; padding: 8px 20px; }
 #note { position: fixed; left: 50%; bottom: calc(20px + var(--work, 0px)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); background: var(--text); color: var(--back); border-radius: 10px; padding: 10px 16px; box-shadow: 0 4px 18px #0005; z-index: 5; }
 
-@media (min-width: 621px) and (max-width: 920px) {  /* the tabs have a line of their own */
+nav .set { display: grid; place-items: center; padding: 6px 9px; }
+nav .set svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* the filter on To do */
+.filter { display: flex; gap: 6px; margin-bottom: 16px; }
+.filter a { border-radius: 8px; text-decoration: none; font-size: 14px; padding: 6px 14px; background: none; color: var(--dim); }
+.filter a:hover { background: var(--soft); }
+.filter [aria-current] { background: var(--soft); color: var(--text); font-weight: 600; }
+.filter small { font-size: 13px; font-weight: 400; color: var(--dim); margin-left: 6px; }
+/* the tab */
+.rows.titles:has(> .past) > .hd, .rows.titles > .past summary { grid-template-columns: minmax(0, 1fr) 150px 12px; gap: 24px; }
+.rows.titles .in { display: block; padding: 2px 0 18px; }
+.group { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 6px; min-height: 27px; }
+.group:first-child { margin-top: 0; }
+.group b { font-weight: 600; font-size: 14px; }
+.tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(188px, 1fr)); gap: 2px 16px; }
+.tracks > * { display: flex; align-items: center; gap: 9px; padding: 5px 0; min-width: 0; font-size: 14px; }
+.tracks label { cursor: pointer; }
+.tracks input { width: 16px; height: 16px; }
+.tracks .off, .tracks small { color: var(--dim); }
+.tracks small { font-size: 12.5px; }
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
+.foot > .sub { flex: 1 1 220px; }
+.ask { background: var(--soft); border-radius: 10px; padding: 12px 14px; margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 8px; }
+.ask p { flex: 1 1 100%; }
+.ask .plan { margin-left: auto; }
+.ask button:not(.main) { background: var(--card); }
+.titles, .auto { margin-top: 14px; }
+.auto { display: block; margin-bottom: 14px; cursor: pointer; }
+.when { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; white-space: nowrap; }
+select.clock { min-height: 32px; padding: 3px 8px; font-size: 14px; color: var(--text); border-color: var(--line); font-variant-numeric: tabular-nums; }
+.plan { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.later { display: flex; align-items: center; gap: 8px; padding-left: 14px; margin-left: 6px; border-left: 1px solid var(--edge); }
+/* jobs on the overview */
+.job { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 12px; padding: 15px 0 13px; }
+.job .what { min-width: 200px; }
+.job .kind { margin-left: 8px; }
+.job + .line { border-top: 1px solid var(--line); }
+.jobs { margin-bottom: 4px; }
+
+@media (min-width: 621px) and (max-width: 760px) {  /* the tabs have a line of their own */
   nav { flex: 0 0 100%; flex-wrap: nowrap; }
   nav a { flex: 1; padding: 6px 4px; text-align: center; white-space: nowrap; }
   .sum { grid-template-columns: repeat(4, 1fr); }
@@ -274,6 +313,20 @@ summary .grow { flex: 1; min-width: 0; }
   .rows > .line.wide { flex-wrap: wrap; }
   .rows > .line.wide > .grow { flex-basis: 100%; }
   .rows > .line.wide input, .rows > .line.wide select { width: 100%; max-width: none; }
+}
+@media (max-width: 620px) {
+  nav { flex-wrap: nowrap; }
+  nav a { padding: 7px 4px; }
+  nav .set { flex: none; padding: 7px 8px; }
+  .rows.titles:has(> .past) > .past summary { grid-template-columns: minmax(0, 1fr) auto 10px; gap: 10px; }
+  .rows.titles .in { padding: 0 0 16px; }
+  .tracks { grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .tracks > * { padding: 7px 0; }
+  .foot button, .ask button { flex: 1; }
+  .ask .plan { width: 100%; }
+  .later { flex: 1 0 100%; padding: 0; margin: 0; border: 0; }
+  .job .what { min-width: 0; }
+  .job .kind { display: block; margin: 0; }
 }
 @media (max-width: 389px) {
   .sum > :not(.big) { padding-left: 8px; padding-right: 3px; }

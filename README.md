@@ -10,14 +10,25 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
 - **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
-- **Overview** shows how many movies and episodes have Chinese, and what is new in your library. A bar at the bottom of every page shows what the app is working on and how far it is: search, download, timing, AI check. Search your library on Overview to look for a subtitle for any title, also one that has Chinese already: that stays until you choose another. **Clean up** takes adverts and marks out of a file you have; type "clean" to find those. **Need action** has what only you can decide, and episodes to download again because another release of the same season has Chinese inside, **Not found** what neither site has, **Skipped** what you left alone.
-- **History** lists every subtitle that was added or cleaned up and every label that was corrected, and can undo them.
+- **Overview** shows how many movies and episodes have Chinese, and what is new in your library. A bar at the bottom of every page shows what the app is working on and how far it is: search, download, timing, AI check. Search your library on Overview to look for a subtitle for any title, also one that has Chinese already: that stays until you choose another. **Clean up** takes adverts and marks out of a file you have; type "clean" to find those. **To do** has what only you can decide, and episodes to download again because another release of the same season has Chinese inside. Its filters show what neither site has, and what you skipped.
+- **Trimming** leaves out sound and subtitles that you don't need. See below.
+- **History** lists every subtitle that was added or cleaned up and every label that was corrected, and can undo them. It also lists what was trimmed, which can't be undone.
+- **When a video is replaced** by another version, the files you handed in for that title are tried again before anything is searched for.
+- **When versions differ very little in speed**, it finds that too, as two web services may have the same episode 0.2% apart. If that leaves a doubt, it listens whether the subtitle inside the video is in step with the sound, and corrects the English file if it isn't.
 
 A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
 
 Text subtitles are always saved as SRT, because many players can't draw ASS. Adverts and marks of whoever made a file are left out.
 
 A subtitle that gets replaced is first copied to `backups` in the config folder.
+
+## Trimming
+
+Opens a list of all `.mkv` files with sound or subtitles in other languages. For each title you see every track and choose what goes, now or at a time you pick. A planned job waits while someone is watching, if Jellyfin is connected. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on.
+
+- **Sound:** every track in the original language stays, whatever its format, and can't be removed. English stays unless you tick it. Sonarr and Radarr tell the app the original language; for a title they don't know, no sound is suggested.
+- **Subtitles:** English and Traditional Chinese stay. English with sound descriptions goes if there is ordinary English as well, and so do tracks that only have the foreign-language parts. A track without a label stays.
+- **How:** the app writes a new file next to the old one, compares the picture and every track that stays with the original, and only then replaces it. If anything differs, or there isn't room for a second copy, the original stays as it was. **What was removed can't be brought back.** A torrent that still uses the video keeps its own file.
 
 ## Install
 
@@ -75,7 +86,7 @@ An assistant on your network can see what is pending and hand in files. Like the
 ## Limits
 
 - r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds, and the list of files on the pages of the best results, so that you aren't sent to a file from Hong Kong; its download pages are never opened, because the site asks programs to stay out of them. Zimuku asks programs to stay out altogether, so it is only linked. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
-- Labels can only be corrected in `.mkv` files.
+- Labels can only be corrected in `.mkv` files, and only those can be trimmed.
 - Without any subtitle in the video, timing is compared with the sound, in English if the video has that. That takes one full read of the video, and only happens when a download has something for it.
 - A downloaded PGS gets an empty entry at 0:00, because Plex otherwise shows it too early when it converts the video.
 

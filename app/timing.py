@@ -11,6 +11,7 @@ import numpy
 GRID = 10       # steps per second
 SPEEDS = {"": 1.0, "25 fps": 25 / (24000 / 1001), "24 fps": 24 / (24000 / 1001),
           "slower than 25 fps": (24000 / 1001) / 25, "slower than 24 fps": (24000 / 1001) / 24}
+FINE = {f"{n / 100:+.2f}%": 1 + n / 10000 for n in range(-50, 51, 2) if n}  # tried if none of those fits
 FARTHEST = 600  # largest shift considered, in seconds
 PAUSE = 2       # seconds of silence after which a new line should start at the same moment in every language
 
@@ -49,10 +50,10 @@ def slide(fixed, moving, farthest):
     return (near - near.mean()) / (near.std() + 1e-9)
 
 
-def best_overall(fixed, lines, size):
+def best_overall(fixed, lines, size, speeds):
     """(speed name, speed, shift in seconds, strength, strength of the next best place)"""
     found = []
-    for name, speed in SPEEDS.items():
+    for name, speed in speeds.items():
         score = slide(fixed, pattern(lines, size, lambda t: t * speed), FARTHEST * GRID)
         top = int(score.argmax())
         others = numpy.concatenate([score[:max(0, top - 3 * GRID)], score[top + 3 * GRID:]])
@@ -117,8 +118,12 @@ def check_parts(fixed, moving, reference, enough):
     return parts
 
 
-def compare(reference, lines):
+def compare(reference, lines, fine=True):
     """Compare a downloaded subtitle with a video.
+
+    First at the usual speeds. If that leaves a doubt, also at speeds that differ very little, as two web services may have the
+    same episode at 0.2 % apart. With so many tries one could fit by chance, so there nearly every part has to match.
+    fine: False for guessing among many films, where that would take too long.
 
     reference: what reference.reference() returned; lines: [(start, end, text)] of the download.
     Returns a dict with verdict 'fits', 'unsure', 'other cut' or 'no match', and speed and shift to apply. Its parts are
@@ -129,13 +134,22 @@ def compare(reference, lines):
     if len(lines) < 20:
         return {"verdict": "no match", "why": f"only {len(lines)} lines", "speed": 1.0, "shift": 0.0, "speed_name": "", "strength": 0.0,
                 "next_best": 0.0, "points": 0, "good": 0, "typical": 0.0, "ends": 0.0, "missing": [], "parts": []}
-    if reference["kind"] == "sound":
-        return compare_sound(reference, lines)
+    way = compare_sound if reference["kind"] == "sound" else compare_lines
+    usual = way(reference, lines, SPEEDS)
+    if not fine or usual["verdict"] == "fits" and (reference["kind"] != "sound" or usual["good"] == usual["points"]):
+        return usual
+    other = way(reference, lines, FINE)
+    sure = (other["verdict"] == "fits" and other["strength"] >= 6.5 and other["strength"] >= max(1.1 * usual["strength"], 1.5 * other["next_best"])
+            and other["good"] >= (4 if reference["kind"] == "sound" else 0.9 * other["points"]))
+    return {**other, "fine": True} if sure else usual
+
+
+def compare_lines(reference, lines, speeds):
     spoken = [tuple(r) for r in reference["lines"]]
     last = max(spoken[-1][1], reference.get("length") or 0)
     size = int((last + 60) * GRID)
     fixed = pattern(spoken, size)
-    name, speed, shift, strength, next_best = best_overall(fixed, lines, size)
+    name, speed, shift, strength, next_best = best_overall(fixed, lines, size, speeds)
     speed, shift = fine_tune(spoken, lines, speed, shift)
     moving = pattern(lines, size, lambda t: t * speed + shift)
     parts = check_parts(fixed, moving, spoken, 12)
@@ -208,12 +222,12 @@ def clock(when):
     return f"{int(when) // 3600}:{int(when) // 60 % 60:02}:{int(when) % 60:02}"
 
 
-def compare_sound(reference, lines):
+def compare_sound(reference, lines, speeds):
     """The same without any subtitle to compare with: match the lines to the moments with louder sound."""
     bits = numpy.unpackbits(numpy.frombuffer(base64.b64decode(reference["loud"]), "uint8"))[:reference["count"]]
     fixed = numpy.repeat(bits.astype("float32"), 2)  # measured five times a second, used at ten
     size = len(fixed)
-    name, speed, shift, strength, next_best = best_overall(fixed, lines, size)
+    name, speed, shift, strength, next_best = best_overall(fixed, lines, size, speeds)
     moving = pattern(lines, size, lambda t: t * speed + shift)
     parts = []
     for low in range(0, size - size // 5 + 1, size // 5):  # five parts: sound is a rougher guide than a subtitle
@@ -232,6 +246,16 @@ def compare_sound(reference, lines):
     else:  # sound alone can't tell another cut from a noisy film, so leave doubtful cases to the viewer
         result["verdict"] = "unsure" if strength >= 5 and strength >= 1.4 * next_best else "no match"
     return result
+
+
+def correction(sound, lines):
+    """Whether a subtitle that came inside a video is in step with its sound: (speed, shift) that would correct it, or None if it is right or nothing clear can be said."""
+    found = compare(sound, lines)
+    if found["verdict"] != "fits" or found["good"] < 4:
+        return None
+    end = lines[-1][1]
+    off = [abs(t * found["speed"] + found["shift"] - t) for t in (0, end)]
+    return (found["speed"], found["shift"]) if max(off) > 1.2 else None
 
 
 def coverage(spoken, lines, speed, shift, words):

@@ -3,6 +3,18 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
+## Not released yet
+
+- **Trimming**, a new page: leave out sound and subtitles in languages you don't need. You see every track and choose what goes, now or at a time you
+  pick. The new file is compared with the original before it takes its place. New videos can be trimmed right after the import (off at first).
+  Every sound track in the original language stays, whatever its format. Sonarr and, new, Radarr tell the app which language that is.
+- **When a video is replaced**, the files you handed in for that title are tried again by themselves.
+- **Versions that differ very little in speed**, such as 0.2%, are found and corrected. Before, such a subtitle was seconds off or didn't fit.
+- **A subtitle inside the video that is out of step with the sound** is noticed when a download leaves a doubt. The download is then compared with
+  the corrected one, and the English file next to the video is corrected too.
+- **Fewer tabs:** "Need action" is now "To do", with "Not found" and "Skipped" as filters in it, and Settings is a gear.
+- The media folder of Jellyfin that was saved on the Settings page is no longer forgotten after a restart.
+
 ## 1.2.3 — 2026-12-28
 
 - Without a subtitle in the video, timing is compared with the English sound if there is one. Before, it was always the first

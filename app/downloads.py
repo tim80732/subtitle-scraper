@@ -264,10 +264,10 @@ def mostly_fits(result):
             and all(part.count("match") >= 2 for part in parts))
 
 
-def best_for(folder, files, reference, wanted, season):
+def best_for(folder, files, reference, wanted, season, fine=True):
     """The file that fits one video best, as a dict with its timing, or None if there is nothing for this video.
 
-    files: what with_traditional() returned. wanted: (season, episode), or None for a film.
+    files: what with_traditional() returned. wanted: (season, episode), or None for a film. fine: see compare().
     """
     best = None
     for item in files:
@@ -279,7 +279,7 @@ def best_for(folder, files, reference, wanted, season):
             continue
         if not lines:
             continue
-        result = {**compare(reference, lines), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
+        result = {**compare(reference, lines, fine), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
         result["mostly"] = mostly_fits(result)
         del result["parts"]  # worked out again when someone wants to see them
         # of those that don't fit, the one that comes nearest, because the user may still want it

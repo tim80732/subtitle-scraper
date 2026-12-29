@@ -17,7 +17,7 @@ from downloads import BIGGEST, Unusable
 from engine import Engine
 from jellyfin import Jellyfin
 from r3sub import R3sub
-from sonarr import Sonarr
+from sonarr import Radarr, Sonarr
 from subhd import SubHD
 
 CONFIG, MEDIA = os.environ.get("CONFIG", "/config"), os.environ.get("MEDIA", "/media")
@@ -130,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.drop_result(int(query["id"]))
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
+        if path == "/api/trimming":
+            return app.trimming({int(ident) for ident in query.get("open", "").split(",") if ident})
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
         name = "index.html" if path == "/" else path[1:]
@@ -197,6 +199,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 raise Unusable(str(error)) from None
             return app.sonarr.about()
+        elif path == "/api/radarr":
+            try:
+                app.use_radarr(str(given["address"]), str(given.get("key", "")))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.radarr.about()
+        elif path == "/api/trim":
+            app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""))
+        elif path == "/api/trim/move":
+            app.move_trim(int(given["title"]), str(given.get("at") or ""))
+        elif path == "/api/trim/cancel":
+            app.cancel_trim(int(given["title"]))
+        elif path == "/api/trim/first":
+            return {"videos": app.play_first(int(given["title"]))}
         elif path == "/api/solver":
             try:
                 app.use_solver(str(given["address"]))
@@ -249,18 +265,19 @@ def main():
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
     app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai,
-              Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD())
-    app.sonarr.address = app.store.setting("sonarr", "")
+              Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD(), Radarr("", os.path.join(CONFIG, "radarr.key")))
+    app.sonarr.address, app.radarr.address = app.store.setting("sonarr", ""), app.store.setting("radarr", "")
+    app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     saved = app.store.setting("jellyfin")
     if saved is not None:
         app.jellyfin.address, app.jellyfin.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
     if app.store.setting("solver") is not None:  # what was saved on the Settings page counts for more
         app.site.solver = app.store.setting("solver")
         app.site.state = "checking" if app.site.solver else "off"
-    app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
     Handler.engine = engine
+    app.tracks, app.stop_trim = engine.library_tracks, engine.stop
     app.start()
     engine.start()
     threading.Thread(target=ai.start, daemon=True).start()

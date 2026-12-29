@@ -12,6 +12,8 @@ import traceback
 import unicodedata
 import uuid
 
+import trim
+
 from ai import NoAnswer, agrees
 from downloads import KINDS as SUBTITLES, ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
 from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
@@ -20,7 +22,7 @@ from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chine
 from subs import parse, rewrite
 from timing import clock, compare, long_gap
 
-DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True}
+DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True, "trim_new": False, "trim_at": "02:00"}
 REVIEWS = 3                 # how often the AI gets other lines of a download when it isn't sure
 MOST, ENOUGH = 4, 2         # downloads tried in one search, and the number of fitting ones after which it stops
 LOOKS = 12                  # results opened in one search to see which files they hold
@@ -33,6 +35,7 @@ HD_PAGES = 3                # pages with results that are read on SubHD while no
 HD_LOOKS = 10               # pages of single subtitles that are read for one title on SubHD, to see which files they have
 HD_LATER = 6 * 3600         # seconds after which SubHD is asked again if it couldn't be
 GUESSES = 20                # films that a dropped file without a telling name is compared with
+WATCHED = 30                # seconds between questions to Jellyfin whether someone is watching
 GONE = 120                  # seconds without a word after which a server counts as not connected
 SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Apple TV", "NF": "Netflix", "HULU": "Hulu", "PCOK": "Peacock", "PMTP": "Paramount+",
             "MAX": "HBO Max", "HMAX": "HBO Max", "HBO": "HBO", "IT": "iTunes", "MA": "Movies Anywhere", "CR": "Crunchyroll", "STAN": "Stan", "CRAV": "Crave",
@@ -62,6 +65,9 @@ CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, 
 CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, name TEXT, about TEXT, ended REAL DEFAULT 0, state TEXT DEFAULT 'open',
     stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0, paths TEXT DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS given(title INTEGER, folder TEXT, name TEXT, at REAL, PRIMARY KEY(title, folder));
+CREATE TABLE IF NOT EXISTS trims(title INTEGER PRIMARY KEY, gone TEXT, at REAL, timed INTEGER, state TEXT, paths TEXT DEFAULT '[]', now TEXT DEFAULT '', total INTEGER DEFAULT 0, done INTEGER DEFAULT 0, ended REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS trimmed(server TEXT, path TEXT, at REAL, count INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS arrivals(server TEXT, path TEXT, at REAL, PRIMARY KEY(server, path));
 """
 Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched hd")
@@ -213,9 +219,10 @@ def amount(number, word):
 
 
 class App:
-    def __init__(self, name, config, jellyfin, site, ai, sonarr, hd):
+    def __init__(self, name, config, jellyfin, site, ai, sonarr, hd, radarr=None):
         """name: this server, as shown on the page."""
         self.name, self.ai = name, ai
+        self.radarr, self.tracks, self.stop_trim, self.watched = radarr, lambda folder="": {}, lambda path: None, (0, False)
         self.config, self.jellyfin, self.site, self.sonarr, self.hd = config, jellyfin, site, sonarr, hd
         self.downloads, self.files = os.path.join(config, "downloads"), os.path.join(config, "files")
         os.makedirs(self.downloads, exist_ok=True)
@@ -241,6 +248,12 @@ class App:
             self.store.write("ALTER TABLE drops ADD COLUMN gone INTEGER DEFAULT 0")
         # before SubHD was searched by IMDb number and Chinese name, it could find nothing or another show
         self.store.write("UPDATE titles SET hd = '' WHERE hd != '' AND hd NOT LIKE '%\"chinese\"%'")
+        if not self.store.setting("given"):  # files of the user from before they were remembered by title
+            with self.store.together():
+                for name, folder, titles, at in self.store.read("SELECT name, folder, titles, at FROM drops WHERE problem = ''"):
+                    for title in json.loads(titles):
+                        self.store.write("INSERT OR IGNORE INTO given VALUES(?, ?, ?, ?)", title, folder, name, at)
+                self.store.set("given", True)
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
         self.failed, self.ticks = set(), 0
@@ -285,7 +298,9 @@ class App:
         options = self.options()
         for name, value in wanted.items():
             if name == "prefer" and value in ("sup", "srt") or name == "approve" and value in ("ai", "timing", "me") or name in (
-                    "save_new", "search_new", "r3sub", "subhd", "fix_labels") and isinstance(value, bool):
+                    "save_new", "search_new", "r3sub", "subhd", "fix_labels", "trim_new") and isinstance(value, bool):
+                options[name] = value
+            elif name == "trim_at" and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value)):
                 options[name] = value
             elif name == "keep" and all(isinstance(value.get(language), bool) for language in ("zh", "en")):
                 options[name] = {language: value[language] for language in ("zh", "en")}
@@ -313,7 +328,7 @@ class App:
     # --- the servers ----------------------------------------------------------------------------
     def settings_for(self, server):
         options = self.options()
-        return {"keep": options["keep"], "save_new": options["save_new"], "fix_labels": options["fix_labels"], "paused": server in self.store.setting("paused", [])}
+        return {"keep": options["keep"], "save_new": options["save_new"], "fix_labels": options["fix_labels"], "trim_new": options["trim_new"], "origins": self.origins(), "paused": server in self.store.setting("paused", [])}
 
     def agent(self, body):
         """One exchange with a server's engine: take its results, and answer with new work."""
@@ -404,10 +419,14 @@ class App:
             if title not in self.adding.values():
                 self.settle(title)
                 self.finish(title)
+        elif kind in ("trim", "trimnew"):
+            self.trim_result(server, path, message, title or self.title_id(server, path))
+        elif kind == "first" and ok:
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         elif kind == "clean" and ok:
             self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
             self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
-        elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove"):  # those were answered on the page
+        elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove", "first"):  # those were answered on the page
             self.event(server, path, message["text"], "bad")
 
     def restamp(self, server, path, was, now):
@@ -453,10 +472,10 @@ class App:
 
     def job_words(self, server, job):
         """What the page says about a video whose built-in subtitles are being saved."""
-        if job.get("kind") != "save" or not job["path"]:
+        if job.get("kind") not in ("save", "trimnew") or not job["path"]:
             return {}
         title = self.title(self.title_id(server, job["path"]))
-        return {"title": title.id, "heading": self.heading(title), "episode": short(job["path"]).rsplit(" ", 1)[-1] if title.season >= 0 else "", "version": version(job["path"])}
+        return {"title": title.id, "heading": self.heading(title), "episode": short(job["path"]).rsplit(" ", 1)[-1] if title.season >= 0 else "", "version": version(job["path"]), "trimmed": self.was_trimmed(title.id)}
 
     def newest(self, most=40):
         """What was added to the library lately, newest first. Episodes of a season that came within a day are one entry."""
@@ -479,7 +498,10 @@ class App:
         return found
 
     def arrived(self, title):
-        """A new video has no Chinese: search now, and a few times more in the next two weeks."""
+        """A new video has no Chinese: try what the user handed in for this title before, search now, and a few times more in the next two weeks."""
+        for folder, name in self.store.read("SELECT folder, name FROM given WHERE title = ? ORDER BY at DESC", title):
+            if self.unpacked(folder):
+                self.add_task(title, "upload", json.dumps({"folder": folder, "name": name}), after=time.time() + SETTLE / 4)
         if self.options()["search_new"]:
             self.store.write("UPDATE titles SET state = '', tries = 0, again = ? WHERE id = ?", time.time() + AGAIN[0] * 86400, title)
             self.add_task(title, "online", after=time.time() + SETTLE)
@@ -498,7 +520,16 @@ class App:
         for path in inside(payload.get("deletedFiles") or []):  # the version that this one replaces
             if path not in new:
                 self.store.write("DELETE FROM videos WHERE server = ? AND path = ?", server, path)
+        language = trim.by_name((about.get("originalLanguage") or {}).get("name"))
+        if new and self.options()["trim_new"]:
+            if language:
+                self.store.set("origins", {**self.store.setting("origins", {}), "/".join(new[0].split("/")[:2]): language})
+            elif "/".join(new[0].split("/")[:2]) not in self.origins():
+                for service in filter(None, (self.sonarr, self.radarr)):
+                    service.test()
         for path in new:
+            if self.options()["trim_new"] and path.lower().endswith(".mkv"):  # first, so that everything after it sees the video as it stays
+                self.send(server, "trimnew", path, about={"new": True})
             self.send(server, "save", path, about={"new": True, "imdb": str(about.get("imdbId") or "")})
 
     # --- searching ------------------------------------------------------------------------------
@@ -860,7 +891,7 @@ class App:
             found = self.title(title)
             if found:
                 run = runs.get(title) or {"id": 0, "title": title, "name": self.heading(found), "about": self.version_of(title), "ended": 0, "state": "open", "stage": "search", "steps": {}}
-                shown.append({**run, **self.episodes_in(title, more.pop("path", "")), **more, "redo": bool(found.redo)})
+                shown.append({**run, **self.episodes_in(title, more.pop("path", "")), **more, "redo": bool(found.redo), "trimmed": self.was_trimmed(title)})
         waiting = list(dict.fromkeys(title for title, _, _ in tasks if title not in going))
         stopped = next((title for title in waiting if title in runs), next(iter(waiting), None)) if held and not shown else None
         if stopped and self.title(stopped):  # where it goes on
@@ -868,7 +899,7 @@ class App:
             stopped = {**run, **self.episodes_in(stopped, "")}
         ended = [self.run_row(row) for row in self.store.read(
             "SELECT id, title, name, about, ended, state, stage, steps FROM runs WHERE state != 'open' ORDER BY ended DESC LIMIT 4")]
-        ended = [{**run, **self.episodes_in(run["title"], "", run["id"])} if run["ended"] > now - 60 and self.title(run["title"]) else run for run in ended]
+        ended = [{**run, **self.episodes_in(run["title"], "", run["id"]), "trimmed": self.was_trimmed(run["title"])} if run["ended"] > now - 60 and self.title(run["title"]) else run for run in ended]
         return {"clock": now, "waiting": waiting, "now": shown, "ended": ended, "held": held, "stopped": stopped or None,
                 "done": {"count": self.store.one("SELECT count(*) FROM runs WHERE state = 'done'")[0], "runs": self.runs(most=5)}}
 
@@ -907,12 +938,14 @@ class App:
         """The timing leaves no doubt, so only the words still have to be checked."""
         return result["verdict"] == "fits" and not long_gap(result["missing"], result.get("until") or result["ends"])
 
-    def references(self, title, videos, quick=False):
-        """{path: when people talk in it}, asking the video's server for what isn't known yet. quick: only if no video has to be read in full."""
+    def references(self, title, videos, quick=False, listen=False):
+        """{path: when people talk in it}, asking the video's server for what isn't known yet. quick: only if no video has to be read in full.
+
+        listen: ask again, and compare the subtitle inside with the sound."""
         found, asked, ask = {}, {}, []
         for video in (v for v in videos if v.path not in self.failed):
             row = self.store.one("SELECT body FROM refs WHERE server = ? AND path = ? AND stamp = ?", title.server, video.path, video.stamp)
-            if row:
+            if row and not listen:
                 found[video.path] = json.loads(row[0])
             else:
                 ask.append(video)
@@ -920,13 +953,13 @@ class App:
             raise Offline
         with self.store.together():
             for video in ask:
-                ident = self.send(title.server, "reference", video.path, about={"quick": quick})
+                ident = self.send(title.server, "reference", video.path, listen=listen, about={"quick": quick})
                 self.awaited.add(ident)
                 asked[ident] = video
         everything, heard = set(asked), time.monotonic()
         try:
             while asked and time.monotonic() - heard < SILENCE:
-                self.say(f"comparing the timing with {amount(len(asked), 'video')}")
+                self.say("listening whether the built-in subtitle is in step with the sound" if listen else f"comparing the timing with {amount(len(asked), 'video')}")
                 if not self.connected(title.server):
                     raise Offline
                 ticks, ready = self.ticks, [i for i in asked if i in self.answers]
@@ -1200,10 +1233,23 @@ class App:
         inside = {episode_of(f["name"], season) if season is not None else None for f in files}
         for path, reference in self.references(title, [v for v in wanted if episodes[v.path] in inside and (season is None or episodes[v.path])]).items():
             self.looks_at(path)
-            best = best_for(place, files, reference, episodes[path], season)
+            best = self.fitted(title, path, place, files, reference, episodes[path], season)
             if best:
                 results[path] = best
         return results
+
+    def fitted(self, title, path, place, files, reference, episode, season):
+        """The best file for one video. If it leaves a doubt, the subtitle inside the video may be the one that is out of step, so both are compared with the sound."""
+        best = best_for(place, files, reference, episode, season)
+        if best and reference["kind"] == "lines" and not reference.get("listened") and (best.get("fine") or best.get("mostly")):
+            video, before = next((v for v in self.wanted(title.id) if v.path == path), None), set(self.failed)
+            heard = self.references(title, [video], listen=True).get(path) if video else None
+            self.failed = before  # what was compared already still counts
+            if heard:
+                return best_for(place, files, heard, episode, season) or best
+            if best.get("fine"):  # nobody could tell which of the two is right, so the user has a look
+                return {**best, "verdict": "no match", "mostly": True}
+        return best
 
     def judge_each(self, title, wanted, folder, files, sure):
         """[what judge() says]. Several picture files whose names don't tell which Chinese they are count one by one, so that the AI can."""
@@ -1226,6 +1272,7 @@ class App:
     def check_upload(self, title, ref):
         """A file that the user downloaded and dropped on the page."""
         given = json.loads(ref)
+        self.store.write("INSERT OR IGNORE INTO given VALUES(?, ?, ?, ?)", title.id, given["folder"], given["name"], time.time())
         files = self.unpacked(given["folder"])
         self.mark(title.id, "search", "Not needed")
         self.mark(title.id, "download", "Your file")
@@ -1253,7 +1300,7 @@ class App:
                 item = {"name": current["name"], "kind": kind, "file": f"{len(results)}.{kind}", "remarks": []}
                 with open(os.path.join(self.downloads, folder, item["file"]), "wb") as f:
                     f.write(base64.b64decode(current["data"]))
-                best = best_for(os.path.join(self.downloads, folder), [item], reference, None, None)
+                best = self.fitted(title, path, os.path.join(self.downloads, folder), [item], reference, None, None)
                 if best and best["verdict"] == "fits" and (abs(best["shift"]) > 0.3 or abs(best["speed"] - 1) > 1e-5):
                     results[path] = best
         self.mark(title.id, "timing", self.fit_words(title, results, len(wanted)))
@@ -1309,7 +1356,7 @@ class App:
         files = with_traditional(place, self.unpacked(folder) or [], False)
         for title in films if files else ():
             for reference in self.references(title, self.wanted(title.id)[:1], quick=True).values():
-                best = best_for(place, files, reference, None, None) if reference["kind"] == "lines" else None
+                best = best_for(place, files, reference, None, None, False) if reference["kind"] == "lines" else None
                 if best and best["verdict"] == "fits":
                     return self.assign(ident, title.id)
 
@@ -1735,7 +1782,7 @@ class App:
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
-                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
+                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""
@@ -1881,6 +1928,181 @@ class App:
                 "episodes": [{"path": path, "name": short(path), "verdict": r["verdict"], "good": r["good"], "points": r["points"], **self.evidence(r),
                               "jump": clock(r["jump_at"]) if r["verdict"] == "other cut" else ""} for path, r in sorted(results.items())]}
 
+    # --- leaving out tracks ---------------------------------------------------------------------
+    def origins(self):
+        """{folder: the language it was made in}, as Sonarr and Radarr told it last."""
+        now = {**self.store.setting("origins", {}), **self.sonarr.origins, **(self.radarr.origins if self.radarr else {})}
+        return self.store.set("origins", now)
+
+    def trimming(self, more=()):
+        """What the page shows about tracks that can go. more: the titles whose tracks are listed one by one."""
+        rows, groups, planned = {path: title for title, path in self.store.read("SELECT title, path FROM videos")}, collections.defaultdict(dict), {row["title"]: row for row in self.trims()}
+        for path, entry in self.tracks().items():
+            if path in rows and entry[1]:
+                groups[rows[path]][path] = entry
+        found, known = [], self.origins()
+        for ident, videos in groups.items():
+            title = self.title(ident)
+            names, first, size, languages, touched = {}, collections.Counter(), 0, set(), 0
+            for stamp, tracks, gone, fixed in videos.values():
+                now = trim.plays_first(tracks)
+                if now and now["number"] in gone:
+                    after = trim.first_after(tracks, gone, known.get(title.folder, ""))
+                    first[now["name"], next((one["name"] for one in tracks if one["number"] == after), "")] += 1
+                size += int(stamp.split(":")[0]) if gone else 0
+                touched += bool(gone)
+                languages |= {one["language"] for one in tracks if one["kind"] == "sound" and one["language"]}
+                for one in tracks:
+                    if one["kind"] in ("sound", "subtitle"):
+                        name = names.setdefault(trim.key(one), {"key": trim.key(one), "kind": one["kind"], "name": one["name"], "more": one["more"], "off": False, "fixed": "", "count": 0,
+                                                                "order": (one["kind"], one["number"] not in fixed, one["language"] != "en", one["language"] != "zh", one["name"], one["more"])})
+                        name.update(off=name["off"] or one["number"] in gone, count=name["count"] + 1,
+                                    fixed=name["fixed"] or one["number"] in fixed and ("original" if one["original"] or one["language"] and one["language"] == known.get(title.folder) else "the only sound") or "")
+            unsure = title.folder not in known and len(languages) > 1
+            count = sum(name["off"] for name in names.values())
+            if count or unsure or ident in planned or ident in more:
+                entry = {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "videos": len(videos), "touched": touched, "count": count, **dict(zip(("first", "next"), first.most_common(1)[0][0] if first else ("", ""))),
+                         "unsure": unsure, "minutes": self.minutes(size, touched), "plan": planned.get(ident)}
+                if ident in more:
+                    entry["tracks"] = [{name: value for name, value in one.items() if name != "order"} for one in sorted(names.values(), key=lambda one: one["order"])]
+                found.append(entry)
+        return {"titles": sorted(found, key=lambda one: plain(one["name"])), "options": self.options(), "origins": bool(known)}
+
+    @staticmethod
+    def minutes(size, count):
+        """About how long it takes to write and compare this much, in minutes."""
+        return max(1, round((size / 50e6 + 10 * count) / 60))
+
+    def trims(self):
+        """What is trimmed now and what is planned, in the order in which it is done."""
+        found, now, here = [], time.time(), next((job for info in self.servers.values() for job in info["state"]["now"] if job.get("kind") == "trim"), {})
+        for ident, gone, at, timed, state, paths, path, total, done in self.store.read(
+                "SELECT title, gone, at, timed, state, paths, now, total, done FROM trims ORDER BY state = 'plan', at, title"):
+            title = self.title(ident)
+            if not title:
+                continue
+            going = here if path and here.get("path") == path else {}
+            found.append({"title": ident, "name": self.heading(title), "count": len(json.loads(gone)), "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
+                          "stage": going.get("stage", ""), "percent": going.get("percent") or 0, "time": time.strftime("%H:%M", time.localtime(at)) if timed else "",
+                          "waits": bool(timed and at <= now and self.watched[1] and not path and state != "done")})
+        return found
+
+    def size_of(self, paths):
+        stamps = [self.store.one("SELECT stamp FROM videos WHERE path = ?", path) for path in paths]
+        return sum(int(stamp[0].split(":")[0]) for stamp in stamps if stamp and stamp[0]), len(paths)
+
+    def tracks_in(self, title):
+        """[(path, what library_tracks() says)] of the videos that a title has now. One that was replaced a moment ago isn't among them."""
+        here = {path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND stamp != ''", title.id)}
+        return [(path, entry) for path, entry in sorted(self.tracks(title.folder + "/").items()) if path in here]
+
+    def plan_trim(self, ident, gone, at=""):
+        """Leave out these tracks, by their names, now or the next time that the clock shows at."""
+        title, gone = self.title(ident), sorted(set(gone))
+        if not title or not gone:
+            raise Unusable("there is nothing to remove")
+        if self.store.one("SELECT 1 FROM trims WHERE title = ? AND state = 'run'", ident):
+            raise Unusable("this title is being trimmed right now")
+        paths = [path for path, (_, tracks, _, fixed) in self.tracks_in(title) if any(trim.key(one) in gone and one["number"] not in fixed for one in tracks)]
+        if not paths:
+            raise Unusable("no video has these tracks any more")
+        self.store.write("INSERT OR REPLACE INTO trims(title, gone, at, timed, state, paths, total) VALUES(?, ?, ?, ?, 'plan', ?, ?)",
+                         ident, json.dumps(gone), self.next_time(at) if at else time.time(), int(bool(at)), json.dumps(paths), len(paths))
+        if at:
+            self.choose_options({"trim_at": at})
+        self.nudge()
+
+    @staticmethod
+    def next_time(at):
+        """When the clock shows this time next."""
+        hours, minutes = (int(part) for part in re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", at).groups())
+        now = time.localtime()
+        when = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hours, minutes, 0, 0, 0, -1))
+        return when if when > time.time() else time.mktime((now.tm_year, now.tm_mon, now.tm_mday + 1, hours, minutes, 0, 0, 0, -1))
+
+    def move_trim(self, ident, at):
+        """Another time for what is planned. Empty: now."""
+        self.store.write("UPDATE trims SET at = ?, timed = ? WHERE title = ? AND state = 'plan'", self.next_time(at) if at else time.time(), int(bool(at)), ident)
+        self.nudge()
+
+    def cancel_trim(self, ident):
+        """Leave out nothing more. A video that is being worked on stays as it was."""
+        row = self.store.one("SELECT now FROM trims WHERE title = ?", ident)
+        if row:
+            self.store.write("DELETE FROM trims WHERE title = ?", ident)
+            if row[0]:
+                for command, body in self.store.read("SELECT id, body FROM commands"):
+                    if json.loads(body).get("kind") == "trim" and json.loads(body)["path"] == row[0]:
+                        self.store.write("DELETE FROM commands WHERE id = ?", command)
+                self.stop_trim(row[0])
+        self.nudge()
+
+    def play_first(self, ident):
+        """Make the original sound of a title the one that players start with."""
+        title, count = self.title(ident), 0
+        for path, (_, tracks, gone, _) in self.tracks_in(title):
+            now = trim.plays_first(tracks)
+            if now and now["number"] in gone:
+                self.ask(title.server, "first", path)
+                count += 1
+        return count
+
+    def someone_watches(self):
+        """Asked at most every half minute. Without Jellyfin nobody can tell, so nothing waits."""
+        if self.jellyfin_state != "connected":
+            return False
+        if time.monotonic() - self.watched[0] > WATCHED or not self.watched[0]:
+            try:
+                self.watched = time.monotonic(), self.jellyfin.watching()
+            except (OSError, ValueError, KeyError, TypeError):
+                self.watched = time.monotonic(), False
+        return self.watched[1]
+
+    def trimmer(self):
+        while True:
+            ticks = self.ticks
+            try:
+                self.trim_step()
+            except Exception:
+                traceback.print_exc()
+                time.sleep(30)
+            self.wait(ticks, 10)
+
+    def trim_step(self):
+        """Hand the next video to its server when the one before it is done. One title after another."""
+        self.store.write("DELETE FROM trims WHERE state = 'done' AND ended < ?", time.time() - 15)
+        row = self.store.one("SELECT title, gone, timed, state, paths, now FROM trims WHERE state = 'run'") or self.store.one(
+            "SELECT title, gone, timed, state, paths, now FROM trims WHERE state = 'plan' AND at <= ? ORDER BY timed, at, title LIMIT 1", time.time())
+        if not row or row[5]:
+            return
+        ident, gone, timed, state, paths, _ = row
+        title, paths = self.title(ident), json.loads(paths)
+        if timed and self.someone_watches():
+            return
+        if not title or not paths:
+            self.store.write("UPDATE trims SET state = 'done', now = '', ended = ? WHERE title = ?", time.time(), ident)
+            return self.nudge()
+        if self.connected(title.server):
+            with self.store.together():
+                self.store.write("UPDATE trims SET state = 'run', now = ?, paths = ? WHERE title = ?", paths[0], json.dumps(paths[1:]), ident)
+                self.send(title.server, "trim", paths[0], gone=json.loads(gone))
+
+    def trim_result(self, server, path, message, title):
+        """One video is done, or it was left alone, and then the user should know why."""
+        if message["ok"] and message.get("gone"):
+            self.event(server, path, f"Trimmed · {amount(message['gone'], 'track')} removed: {message['words']}", "ok")
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            if message["kind"] == "trimnew":
+                self.store.write("INSERT OR REPLACE INTO trimmed VALUES(?, ?, ?, ?)", server, path, time.time(), message["gone"])
+        elif not message["ok"] and message["text"] != "stopped":
+            self.event(server, path, "Not trimmed: " + message["text"], "bad")
+        if message["kind"] == "trim":
+            self.store.write("UPDATE trims SET now = '', done = done + 1 WHERE title = ? AND now = ?", title, path)
+
+    def was_trimmed(self, title):
+        """Whether a video of this title was trimmed right after its import, so that the page can show it as the first stage."""
+        return bool(self.store.one("SELECT 1 FROM trimmed t JOIN videos v ON v.server = t.server AND v.path = t.path WHERE v.title = ? AND t.at > ?", title, time.time() - 3600))
+
     # --- Jellyfin and tidying up ----------------------------------------------------------------
     def chores(self):
         checked = learned = tidied = 0
@@ -1891,6 +2113,8 @@ class App:
                     self.jellyfin_state, checked = self.jellyfin.state(), time.time()
                     self.site.test()
                     self.sonarr.test()
+                    if self.radarr:
+                        self.radarr.test()
                 if rows and self.jellyfin_state == "connected":
                     unknown = set(self.jellyfin.refresh([(server, path) for server, path, _ in rows]))
                     for server, path, since in rows:
@@ -1914,7 +2138,9 @@ class App:
 
     def tidy(self):
         """Forget old downloads and messages that nobody needs any more."""
-        old, used = time.time() - 30 * 86400, {folder for folder, in self.store.read("SELECT folder FROM candidates")}
+        self.store.write("DELETE FROM given WHERE title NOT IN (SELECT title FROM videos)")
+        # what the user handed in is kept, because the video may be replaced by another version
+        old, used = time.time() - 30 * 86400, {folder for folder, in self.store.read("SELECT folder FROM candidates UNION SELECT folder FROM given")}
         for name in os.listdir(self.downloads):
             path = os.path.join(self.downloads, name)
             if name not in used and os.path.getmtime(path) < old:
@@ -1926,6 +2152,7 @@ class App:
         with self.store.together():
             self.store.write("DELETE FROM events WHERE id <= (SELECT max(id) - 500 FROM events)")
             self.store.write("DELETE FROM drops WHERE at < ?", time.time() - 7 * 86400)
+            self.store.write("DELETE FROM trimmed WHERE at < ?", time.time() - 86400)
             self.store.write("DELETE FROM runs WHERE title NOT IN (SELECT title FROM videos) AND state != 'done'")
             self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
                              "AND title NOT IN (SELECT id FROM titles WHERE redo)")
@@ -1962,6 +2189,12 @@ class App:
         self.store.set("sonarr", self.sonarr.address)
         self.sonarr.test()
 
+    def use_radarr(self, address, key):
+        self.radarr.connect(address, key)
+        self.store.set("radarr", self.radarr.address)
+        self.radarr.test()
+        self.nudge()
+
     def use_solver(self, address):
         """Another FlareSolverr, or none. What waited for a browser is tried again if it answers."""
         self.site.connect(address)
@@ -1975,5 +2208,5 @@ class App:
         self.review_waiting()
         for ident, in self.store.read("SELECT id FROM titles WHERE state = 'choose'"):
             self.settle(ident)
-        for target in (self.searcher, self.chores):
+        for target in (self.searcher, self.chores, self.trimmer):
             threading.Thread(target=target, daemon=True).start()

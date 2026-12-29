@@ -56,6 +56,10 @@ class Jellyfin(Service):
                 unknown.pop(path, None)
         return list(unknown.values())
 
+    def watching(self):
+        """Whether someone is watching something right now, also if it is paused."""
+        return any(session.get("NowPlayingItem") for session in self.ask("GET", "/Sessions") or [])
+
     def shows(self):
         """{(server, folder): IMDb number} of every show"""
         found = {}

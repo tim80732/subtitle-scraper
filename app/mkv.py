@@ -53,7 +53,8 @@ class Track:
     def __init__(self, data):
         self.number = self.uid = self.kind = 0
         self.codec, self.language, self.name, self.private = "", "eng", "", b""  # eng is Matroska's own default
-        self.forced = self.hearing_impaired = False
+        self.forced = self.hearing_impaired = self.original = self.commentary = False
+        self.default, self.channels = True, 0  # default is Matroska's own default for that too
         self.compression, self.prefix, self.frames, self.cues = None, b"", None, []
         self.label = {"name": None, "language": None, "ietf": None}  # exactly as in the file; None: not there
         precise = ""
@@ -74,6 +75,14 @@ class Track:
                 self.forced = bool(number(value))
             elif ident == 0x55AB:
                 self.hearing_impaired = bool(number(value))
+            elif ident == 0x88:
+                self.default = bool(number(value))
+            elif ident == 0x55AE:
+                self.original = bool(number(value))
+            elif ident == 0x55AF:
+                self.commentary = bool(number(value))
+            elif ident == 0xE1:
+                self.channels = number(dict(children(value)).get(0x9F, b"\1"))
             elif ident == 0x536E:
                 self.name = self.label["name"] = text(value)
             elif ident == 0x63A2:
@@ -115,10 +124,11 @@ class Track:
 
 
 class Mkv:
-    def __init__(self, path):
+    def __init__(self, path, brief=False):
+        """brief: only what the tracks are, without the index of the subtitles."""
         self.file = open(path, "rb", buffering=0)
         try:
-            self.open()
+            self.open(brief)
         except (IndexError, struct.error, OverflowError) as error:
             self.close()
             raise NotIndexed(f"not a readable mkv: {error}") from None
@@ -165,7 +175,7 @@ class Mkv:
         size, at = vint(data, at)
         return ident, size, position + at
 
-    def open(self):
+    def open(self, brief):
         ident, size, start = self.header(0)
         if ident != 0x1A45DFA3 or size is None:
             raise NotIndexed("not an mkv file")
@@ -210,9 +220,9 @@ class Mkv:
         if self.duration is not None:
             self.duration *= self.scale / 1e9
         self.tracks = [Track(value) for ident, value in children(self.part(places, TRACKS)) if ident == 0xAE]
-        if TAGS in places:
+        if TAGS in places and not brief:
             self.read_tags(self.part(places, TAGS))
-        if CUES in places:
+        if CUES in places and not brief:
             self.read_cues(self.part(places, CUES))
 
     def part(self, places, wanted):
