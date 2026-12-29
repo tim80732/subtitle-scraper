@@ -19,8 +19,9 @@ from downloads import KINDS as SUBTITLES, ORDER, Preview, Unusable, best_for, ep
 from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
 from store import Store
 from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chinese_name, original_name, season_in_chinese, suitable
-from subs import parse, rewrite
+from subs import CREDIT, parse, rewrite
 from timing import clock, compare, long_gap
+from voices import Change
 
 DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True, "trim_new": False, "trim_at": "02:00"}
 REVIEWS = 3                 # how often the AI gets other lines of a download when it isn't sure
@@ -808,7 +809,7 @@ class App:
             elif review:
                 yield path, share, f"The AI isn't sure: {review['why']}"
             elif result["verdict"] == "unsure":
-                yield path, share, "Only the sound could be compared, and it gave no clear answer"
+                yield path, share, "The sound gave no clear answer"
             else:
                 gap = long_gap(result["missing"], result.get("until") or result["ends"])
                 if gap:
@@ -839,7 +840,7 @@ class App:
         if not good:
             return "Doesn't fit"
         speed, shift = good[0]["speed"], good[0]["shift"]
-        return "Speed corrected" if abs(speed - 1) > 0.0005 else f"Moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}" if abs(shift) >= 0.05 else "Fits"
+        return "Breaks adjusted" if good[0].get("jumps") else "Speed corrected" if abs(speed - 1) > 0.0005 else f"Moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}" if abs(shift) >= 0.05 else "Fits"
 
     def episodes_in(self, title, current, run=0):
         """What the page shows about the episodes of a run, by default the one that is open. look: ok, now, look for one that the user has to decide about, or empty."""
@@ -945,8 +946,9 @@ class App:
         found, asked, ask = {}, {}, []
         for video in (v for v in videos if v.path not in self.failed):
             row = self.store.one("SELECT body FROM refs WHERE server = ? AND path = ? AND stamp = ?", title.server, video.path, video.stamp)
-            if row and not listen:
-                found[video.path] = json.loads(row[0])
+            body = json.loads(row[0]) if row and not listen else None
+            if body and (quick or body.get("voice") or body["kind"] != "sound" and body.get("checked")):  # an older version knew less
+                found[video.path] = body
             else:
                 ask.append(video)
         if ask and not self.connected(title.server):
@@ -959,7 +961,7 @@ class App:
         everything, heard = set(asked), time.monotonic()
         try:
             while asked and time.monotonic() - heard < SILENCE:
-                self.say("listening whether the built-in subtitle is in step with the sound" if listen else f"comparing the timing with {amount(len(asked), 'video')}")
+                self.say("comparing the timing with the voices" if listen else f"comparing the timing with {amount(len(asked), 'video')}")
                 if not self.connected(title.server):
                     raise Offline
                 ticks, ready = self.ticks, [i for i in asked if i in self.answers]
@@ -1239,16 +1241,17 @@ class App:
         return results
 
     def fitted(self, title, path, place, files, reference, episode, season):
-        """The best file for one video. If it leaves a doubt, the subtitle inside the video may be the one that is out of step, so both are compared with the sound."""
+        """The best file for one video. If it leaves a doubt, both the file and the subtitle inside the video are compared with the voices.
+
+        For an episode that is also if it doesn't fit at all, because its breaks for adverts may differ. A film has none, and takes long to read."""
         best = best_for(place, files, reference, episode, season)
-        if best and reference["kind"] == "lines" and not reference.get("listened") and (best.get("fine") or best.get("mostly")):
+        doubt = best and (best.get("mostly") or title.season >= 0 and (best["verdict"] != "fits" or best.get("uneven")))
+        if doubt and reference["kind"] == "lines" and not reference.get("voice"):
             video, before = next((v for v in self.wanted(title.id) if v.path == path), None), set(self.failed)
             heard = self.references(title, [video], listen=True).get(path) if video else None
             self.failed = before  # what was compared already still counts
             if heard:
                 return best_for(place, files, heard, episode, season) or best
-            if best.get("fine"):  # nobody could tell which of the two is right, so the user has a look
-                return {**best, "verdict": "no match", "mostly": True}
         return best
 
     def judge_each(self, title, wanted, folder, files, sure):
@@ -1301,7 +1304,7 @@ class App:
                 with open(os.path.join(self.downloads, folder, item["file"]), "wb") as f:
                     f.write(base64.b64decode(current["data"]))
                 best = self.fitted(title, path, os.path.join(self.downloads, folder), [item], reference, None, None)
-                if best and best["verdict"] == "fits" and (abs(best["shift"]) > 0.3 or abs(best["speed"] - 1) > 1e-5):
+                if best and best["verdict"] == "fits" and (abs(best["shift"]) > 0.3 or abs(best["speed"] - 1) > 1e-5 or best.get("jumps")):
                     results[path] = best
         self.mark(title.id, "timing", self.fit_words(title, results, len(wanted)))
         self.candidate(title, "own", folder, {"heading": "The file you have now", "title": "", "address": "", "sure": True}, [results] if results else [])
@@ -1495,6 +1498,8 @@ class App:
         self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
         with self.store.together():  # otherwise the first could be in place before the second is noted
             still = {video.path for video in self.wanted(title.id)}  # an episode may have got its subtitle while the AI read the others
+            if title.id in self.adding.values():  # or it is being saved right now, after another check
+                still -= {path for row in self.choices(title.id) for path, result in row[4].items() if result.get("used")}
             for ident, paths in chosen.items():
                 if paths & still:
                     self.use(ident, paths & still)
@@ -1509,16 +1514,17 @@ class App:
         name += f" ({title.year})" if title.year else ""
         name += f", season {episode[0]}, episode {episode[1]}" if title.season >= 0 and episode else ""
         ok, why = None, "the lines couldn't be read"
+        result = json.loads(self.store.one("SELECT results FROM candidates WHERE id = ?", ident)[0]).get(path, {})
         self.looks_at(path)
         for turn in range(REVIEWS):
             self.say(f"the AI reads {short(path)}")
             views = [self.preview(ident, path, 2 * turn + more) for more in (0, 1)]
-            view, lines = views[0], telling([line for one in views for line in one["lines"]], bool(views[0]["source"]))
+            view, lines = views[0], telling([line for one in views for line in one["lines"] if not CREDIT.fullmatch((line["chinese"] or "").strip())], bool(views[0]["source"]))
             if not lines:
                 break
             answers.append(self.ai.compare(name, lines))
             heard += [word for word in self.ai.heard if word not in heard]
-            ok, why = agrees(answers, any(line["chinese_png"] for line in lines), not view["source"])
+            ok, why = agrees(answers, any(line["chinese_png"] for line in lines), not view["source"], bool(result.get("voices")))
             if ok is not None or not view["others"]:
                 break
         return self.note(ident, path, review={"ok": bool(ok), "why": why, "unsure": ok is None, "mainland": heard if len(heard) > 1 else []})["review"]
@@ -1573,8 +1579,7 @@ class App:
             kinds = "/".join(sorted({KINDS[r["kind"]] for r in chosen.values()}))
             self.settle_run(title.id, {"up": "Your file", "own": "The file you have"}.get(folder.split("-")[0], about["heading"]) + " " + kinds, self.fit_words(title, chosen, len(wanted)), "Agrees" if agreed else "Not used" if alone else "Chosen by you")
             for path, result in chosen.items():
-                speed, shift = result["speed"], result["shift"]
-                data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], lambda t: t * speed + shift)
+                data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], Change(result))
                 digest = hashlib.sha256(data).hexdigest()
                 with open(os.path.join(self.files, digest), "wb") as f:
                     f.write(data)
@@ -1836,6 +1841,8 @@ class App:
     @staticmethod
     def shift_words(results):
         """How the times have to change, in words. Empty if they already fit."""
+        if any(r.get("jumps") for r in results):
+            return "Made for a version with other breaks"
         speeds = {round(r["speed"], 3) for r in results}
         if speeds != {1.0}:
             return "Made for a faster or slower version"
@@ -1855,6 +1862,8 @@ class App:
             words.append(f"moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}")
         if abs(speed - 1) > 1e-5:
             words.append(f"speed adjusted {max(0.01, abs(speed - 1) * 100):.{1 if abs(speed - 1) > 0.0005 else 2}f}%")
+        if result.get("jumps"):
+            words.append(f"{amount(len(result['jumps']), 'break')} adjusted")
         return ", ".join(words) or "timing not changed"
 
     def evidence(self, result):
@@ -1895,7 +1904,7 @@ class App:
             lines.append(f"The timing jumps by {abs(cut['jump']):.0f} s at {clock(cut['jump_at'])}" if cut else "The timing doesn't match what is said")
         elif not by["fits"]:
             tag = ("Not sure", "warn")
-            lines.append("Only the sound could be compared, and it gave no clear answer. Check it before you keep it")
+            lines.append("The sound gave no clear answer. Check it before you keep it")
         else:
             tag = ("Best match", "ok") if first else ("Needs a shift", "warn") if moved else ("Fits", "ok")
             points = [r for r in by["fits"] if r["typical"] is not None]

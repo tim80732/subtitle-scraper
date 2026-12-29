@@ -219,14 +219,16 @@ def decide(lines, kinds):
     return "unsure"
 
 
-def agrees(answers, pictures, alone):
+def agrees(answers, pictures, alone, voices=False):
     """What the AI's answers about a download add up to: (True, False or None for not sure yet, why).
 
     answers: [what compare() returned]. pictures: the Chinese is a picture subtitle, so which Chinese it is has to be read as well.
+    voices: every line starts with a voice, so it belongs to this video, and without anything to compare with only the words are judged.
     """
     marks = [mark for read, _, _ in answers for _, mark in read.values()]
     yes, no = marks.count("yes"), marks.count("no")
-    if any(not clean for _, _, clean in answers):
+    dirty = sum(not clean for _, _, clean in answers)
+    if dirty > (alone and voices):
         return False, "the text is garbled or advertising"
     if pictures:
         kind = decide([text for read, _, _ in answers for text, _ in read.values()], [kind for _, kind, _ in answers])
@@ -234,6 +236,8 @@ def agrees(answers, pictures, alone):
             return False, {"simplified": "it is Simplified Chinese", "cantonese": "it is written in Cantonese", "other": "it isn't Chinese"}[kind]
         if kind == "unsure":
             return None, "it isn't sure that this is Traditional Chinese"
+    if alone and voices and 2 * no <= len(marks):  # a few wrong guesses about names don't matter then
+        return (None, "the text may be garbled or advertising") if dirty and len(answers) < 3 else (True, "it goes with the voices, and nothing speaks against the words")
     if alone:  # hardly any line names something, and there is nothing to compare with, so a no is only a doubt
         return (True, "nothing speaks against it") if yes + marks.count("unsure") >= 5 and no <= 1 else (None, "the lines may be from something else")
     if yes >= 5 and yes >= 3 * no:

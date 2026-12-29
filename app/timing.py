@@ -8,10 +8,9 @@ import base64
 
 import numpy
 
+from voices import OUT, SPEEDS, Change, fit
+
 GRID = 10       # steps per second
-SPEEDS = {"": 1.0, "25 fps": 25 / (24000 / 1001), "24 fps": 24 / (24000 / 1001),
-          "slower than 25 fps": (24000 / 1001) / 25, "slower than 24 fps": (24000 / 1001) / 24}
-FINE = {f"{n / 100:+.2f}%": 1 + n / 10000 for n in range(-50, 51, 2) if n}  # tried if none of those fits
 FARTHEST = 600  # largest shift considered, in seconds
 PAUSE = 2       # seconds of silence after which a new line should start at the same moment in every language
 
@@ -118,15 +117,15 @@ def check_parts(fixed, moving, reference, enough):
     return parts
 
 
-def compare(reference, lines, fine=True):
+def compare(reference, lines, closely=True):
     """Compare a downloaded subtitle with a video.
 
-    First at the usual speeds. If that leaves a doubt, also at speeds that differ very little, as two web services may have the
-    same episode at 0.2 % apart. With so many tries one could fit by chance, so there nearly every part has to match.
-    fine: False for guessing among many films, where that would take too long.
+    With the voices if they are known, because they also show where the breaks for adverts differ. If they give no clear answer,
+    with the subtitle inside the video or with how loud it is.
+    closely: False for guessing among many films, where the voices would take too long.
 
     reference: what reference.reference() returned; lines: [(start, end, text)] of the download.
-    Returns a dict with verdict 'fits', 'unsure', 'other cut' or 'no match', and speed and shift to apply. Its parts are
+    Returns a dict with verdict 'fits', 'unsure', 'other cut' or 'no match', and speed, shift and jumps to apply. Its parts are
     all stretches that were compared, each with a state: 'match', 'shift' (fits at another shift), 'no', or, where nothing
     could be compared, 'none' (no Chinese at all) or 'few'.
     """
@@ -134,17 +133,33 @@ def compare(reference, lines, fine=True):
     if len(lines) < 20:
         return {"verdict": "no match", "why": f"only {len(lines)} lines", "speed": 1.0, "shift": 0.0, "speed_name": "", "strength": 0.0,
                 "next_best": 0.0, "points": 0, "good": 0, "typical": 0.0, "ends": 0.0, "missing": [], "parts": []}
-    way = compare_sound if reference["kind"] == "sound" else compare_lines
-    usual = way(reference, lines, SPEEDS)
-    if not fine or usual["verdict"] == "fits" and (reference["kind"] != "sound" or usual["good"] == usual["points"]):
-        return usual
-    other = way(reference, lines, FINE)
-    sure = (other["verdict"] == "fits" and other["strength"] >= 6.5 and other["strength"] >= max(1.1 * usual["strength"], 1.5 * other["next_best"])
-            and other["good"] >= (4 if reference["kind"] == "sound" else 0.9 * other["points"]))
-    return {**other, "fine": True} if sure else usual
+    found = fit(reference, lines) if closely and reference.get("voice") else None
+    if found:
+        return with_voices(reference, lines, found)
+    if reference["kind"] != "sound":
+        result = compare_lines(reference, lines)
+        if closely and reference.get("trusted") is False and result["verdict"] == "fits":  # but what it fits is out of step itself
+            result["verdict"] = "unsure"
+        return result
+    result = compare_sound(reference, lines)
+    if closely and reference.get("voice") and result["verdict"] == "fits":  # as a whole, but not from line to line
+        result["verdict"] = "unsure"
+    return result
 
 
-def compare_lines(reference, lines, speeds):
+def with_voices(reference, lines, found):
+    """The result for a download whose lines all start with a voice."""
+    change, groups = Change(found), found.pop("groups")
+    there = [(change(a), change.end(b)) for a, b, *_ in lines]
+    parts = [{"at": a, "end": b, "chinese": count, "shift": off, "state": "match" if fits else "no"} for a, b, count, off, _, fits in groups]
+    result = {**found, "verdict": "fits", "strength": round(10 * found["score"], 1), "next_best": 0.0, "voices": True, "typical": None, "parts": parts,
+              "points": len(parts), "good": sum(p["state"] == "match" for p in parts), "ends": round(max(b for _, b in there), 1), "missing": []}
+    if reference["kind"] == "lines":
+        result.update(coverage([tuple(r) for r in reference["lines"]], there, 1.0, 0.0, reference.get("words")))
+    return result
+
+
+def compare_lines(reference, lines, speeds=SPEEDS):
     spoken = [tuple(r) for r in reference["lines"]]
     last = max(spoken[-1][1], reference.get("length") or 0)
     size = int((last + 60) * GRID)
@@ -175,6 +190,9 @@ def compare_lines(reference, lines, speeds):
         if len(telling) >= 0.7 * len(parts):  # most of the video must still be compared
             parts = telling
     good = [p for p in parts if p["now"] >= 0.25 and (abs(p["shift"]) <= 0.5 or p["now"] >= p["best"] - 0.03)]
+    # a share of a second here and there is normal, but not when whole stretches differ from each other
+    steady = [sorted(p["shift"] for p in good[i:i + 3])[1] for i in range(len(good) - 2)]
+    result["uneven"] = bool(steady) and max(steady) - min(steady) >= 0.6
     result.update(points=len(parts), good=len(good), typical=round(float(numpy.median([p["now"] for p in parts] or [0])), 2))
     jumped = [p for p in parts if p not in good and p["best"] >= 0.4 and p["best"] >= p["now"] + 0.1]
     for p in everything:
@@ -222,7 +240,7 @@ def clock(when):
     return f"{int(when) // 3600}:{int(when) // 60 % 60:02}:{int(when) % 60:02}"
 
 
-def compare_sound(reference, lines, speeds):
+def compare_sound(reference, lines, speeds=SPEEDS):
     """The same without any subtitle to compare with: match the lines to the moments with louder sound."""
     bits = numpy.unpackbits(numpy.frombuffer(base64.b64decode(reference["loud"]), "uint8"))[:reference["count"]]
     fixed = numpy.repeat(bits.astype("float32"), 2)  # measured five times a second, used at ten
@@ -249,13 +267,11 @@ def compare_sound(reference, lines, speeds):
 
 
 def correction(sound, lines):
-    """Whether a subtitle that came inside a video is in step with its sound: (speed, shift) that would correct it, or None if it is right or nothing clear can be said."""
-    found = compare(sound, lines)
-    if found["verdict"] != "fits" or found["good"] < 4:
+    """What would bring a subtitle that came inside a video in step with its voices: {speed, shift, jumps}. None if it is right or nothing clear can be said."""
+    found = fit(sound, lines)
+    if not found or Change(found).largest(lines[-1][1]) <= OUT:
         return None
-    end = lines[-1][1]
-    off = [abs(t * found["speed"] + found["shift"] - t) for t in (0, end)]
-    return (found["speed"], found["shift"]) if max(off) > 1.2 else None
+    return {name: found[name] for name in ("speed", "shift", "jumps")}
 
 
 def coverage(spoken, lines, speed, shift, words):

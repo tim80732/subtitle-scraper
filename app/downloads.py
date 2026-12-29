@@ -16,6 +16,7 @@ from r3sub import numeral
 from subs import decode, parse, picture, sup_sets, write_srt
 from timing import after_pause, compare
 from tracks import MAINLAND, script_of
+from voices import Change
 
 KINDS = {".srt": "srt", ".ass": "ass", ".ssa": "ssa", ".sup": "sup"}
 ARCHIVES = (".zip", ".rar", ".7z")
@@ -264,10 +265,10 @@ def mostly_fits(result):
             and all(part.count("match") >= 2 for part in parts))
 
 
-def best_for(folder, files, reference, wanted, season, fine=True):
+def best_for(folder, files, reference, wanted, season, closely=True):
     """The file that fits one video best, as a dict with its timing, or None if there is nothing for this video.
 
-    files: what with_traditional() returned. wanted: (season, episode), or None for a film. fine: see compare().
+    files: what with_traditional() returned. wanted: (season, episode), or None for a film. closely: see compare().
     """
     best = None
     for item in files:
@@ -279,7 +280,7 @@ def best_for(folder, files, reference, wanted, season, fine=True):
             continue
         if not lines:
             continue
-        result = {**compare(reference, lines, fine), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
+        result = {**compare(reference, lines, closely), **item, "lines": len(lines), "until": reference["lines"][-1][1] if reference.get("lines") else None}
         result["mostly"] = mostly_fits(result)
         del result["parts"]  # worked out again when someone wants to see them
         # of those that don't fit, the one that comes nearest, because the user may still want it
@@ -299,9 +300,9 @@ class Preview:
     NEAR = 2  # seconds between the starts of two lines that can still belong together
 
     def __init__(self, folder, result, reference):
-        raw, speed, shift = load(folder, result), result.get("speed", 1), result.get("shift", 0)
-        self.chinese = sorted(((a * speed + shift, b * speed + shift, t) for a, b, t in parse(raw, result["kind"])), key=lambda line: line[0])
-        self.blocks = [(when * speed + shift, block) for when, block in sup_sets(raw)] if result["kind"] == "sup" else []
+        raw, change = load(folder, result), Change(result)
+        self.chinese = sorted(((change(a), change.end(b), t) for a, b, t in parse(raw, result["kind"])), key=lambda line: line[0])
+        self.blocks = [(change(when), block) for when, block in sup_sets(raw)] if result["kind"] == "sup" else []
         self.starts = [line[0] for line in self.chinese]
         self.heard = reference.get("kind") != "lines"  # only the sound could be compared, so there is nothing to put next to it
         self.lines = self.chinese if self.heard else [(a, b) for a, b in reference["lines"]]

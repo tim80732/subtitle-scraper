@@ -235,13 +235,13 @@ def parse(raw, kind):
 
 
 def rewrite(raw, kind, change):
-    """The same subtitle with every time passed through change(), without adverts and marks of whoever made it. Text always becomes SRT, because
+    """The same subtitle with every time passed through change, a voices.Change, without adverts and marks of whoever made it. Text always becomes SRT, because
     many players can't draw ASS, and a server then has to convert the whole video."""
     if kind == "sup":
         return from_zero(retime_sup(raw, change))
     lines = parse(raw, kind)
     marks = marked(lines)
-    return write_srt([(change(a), change(b), t) for i, (a, b, t) in enumerate(lines) if i not in marks])
+    return write_srt([(change(a), change.end(b), t) for i, (a, b, t) in enumerate(lines) if i not in marks])
 
 
 def marked(lines):

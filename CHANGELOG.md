@@ -9,9 +9,12 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   pick. The new file is compared with the original before it takes its place. New videos can be trimmed right after the import (off at first).
   Every sound track in the original language stays, whatever its format. Sonarr and, new, Radarr tell the app which language that is.
 - **When a video is replaced**, the files you handed in for that title are tried again by themselves.
-- **Versions that differ very little in speed**, such as 0.2%, are found and corrected. Before, such a subtitle was seconds off or didn't fit.
-- **A subtitle inside the video that is out of step with the sound** is noticed when a download leaves a doubt. The download is then compared with
-  the corrected one, and the English file next to the video is corrected too.
+- **Breaks for adverts that differ** are found and corrected. Many web services leave a second or more at each break of a series, so a subtitle
+  made for another service was further off after every break, or didn't seem to fit at all.
+- **Timing is compared with the voices** if the subtitle inside the video leaves a doubt or there is none: small groups of lines from start to end
+  must all begin with somebody talking. If they don't, nothing is saved without asking.
+- **An English subtitle inside the video that is out of step with the voices** is noticed, by listening to three short pieces before anything is
+  compared with it. The voices then take its place, and the English file next to the video is corrected.
 - **Fewer tabs:** "Need action" is now "To do", with "Not found" and "Skipped" as filters in it, and Settings is a gear.
 - The media folder of Jellyfin that was saved on the Settings page is no longer forgotten after a restart.
 

@@ -24,11 +24,12 @@ import labels
 import trim
 from ai import NoAnswer, decide
 from mkv import Mkv, NotIndexed
-from reference import excerpt, from_file, from_sound, glimpses, heard, lines_by_index, list_tracks, moved, pictures, probe, reference, side_by_side, subtitles
+from reference import excerpt, from_file, from_sound, glimpses, heard, lines_by_index, list_tracks, moved, pictures, probe, reference, side_by_side, subtitles, trusted
 from store import Store
 from subs import decode, marked, parse, rewrite, write_srt
 from timing import trouble
 from tracks import PICTURE, TEXT, classify, pick, script_of
+from voices import Change
 
 FOLDERS = ("movies", "tv")
 VIDEO, SUBTITLE = (".mkv", ".mp4", ".m4v"), (".srt", ".ass", ".ssa", ".sup")
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS placed(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEX
 CREATE TABLE IF NOT EXISTS marks(path TEXT PRIMARY KEY, stamp TEXT, count INTEGER);
 CREATE TABLE IF NOT EXISTS sounds(path TEXT PRIMARY KEY, stamp TEXT, tracks TEXT);
 CREATE TABLE IF NOT EXISTS steps(path TEXT PRIMARY KEY, stamp TEXT, change TEXT);
+CREATE TABLE IF NOT EXISTS trust(path TEXT PRIMARY KEY, stamp TEXT, state TEXT);
 """
 
 
@@ -277,7 +279,7 @@ class Engine:
         with open(os.path.join(os.path.dirname(full), old), "rb") as f:
             raw = f.read()
         kind = old.rsplit(".", 1)[1].lower()
-        gone, new = len(marked(parse(raw, kind))), rewrite(raw, kind, lambda when: when)
+        gone, new = len(marked(parse(raw, kind))), rewrite(raw, kind, Change({}))
         if not parse(new, "srt"):
             raise Trouble("nothing would be left of this subtitle")
         name, away = self.place(relative, "zh-TW", "srt", new, [old])
@@ -355,7 +357,7 @@ class Engine:
                 if known[path] in new:  # it was only renamed
                     self.store.write("UPDATE labels SET path = ? WHERE path = ?", new[known[path]], path)
                 self.store.write("DELETE FROM placed WHERE path = ?", path)
-                for table in ("marks", "sounds", "steps"):
+                for table in ("marks", "sounds", "steps", "trust"):
                     self.store.write(f"DELETE FROM {table} WHERE path = ?", path)
                 self.store.write("DELETE FROM videos WHERE path = ?", path)
             self.store.set("scanned", time.time())
@@ -516,17 +518,19 @@ class Engine:
         own = beside["en"] and any(t["codec"] in TEXT and not t["forced"] and classify(t["language"], t["title"]) == "en" for t in tracks)
         quick = (body.get("about") or {}).get("quick")  # only guessing which film a file is for, which isn't worth reading a whole video
         change = self.change_of(relative, row["stamp"])  # known from an earlier comparison with the sound
+        listen = body.get("listen") and not quick
         found = reference(full, None if quick else self.run, os.path.join(folder, beside["en"][0]) if own and not change else None)
         if not found:
             raise Trouble("nothing built in to compare with")
-        if found["kind"] == "lines" and change:
-            found = moved(found, change) if found["words"] else from_sound(full, self.run) if not quick else found
-        elif found["kind"] == "lines" and body.get("listen"):
-            found, change = heard(found, full, self.run)
+        steady = self.trust(relative, row["stamp"], found, full) if found["kind"] == "lines" and not quick and not change else None
+        if found["kind"] == "lines" and (listen or steady is False):  # the subtitle inside comes first, unless it is out of step itself
+            known, (found, change) = change, heard(found, full, self.run)
             self.store.write("INSERT OR REPLACE INTO steps VALUES(?, ?, ?)", relative, row["stamp"], json.dumps(change))
-            if change and own:
+            if change and own and not known:
                 self.correct_english(relative, beside["en"][0], change)
-        found["listened"] = bool(body.get("listen") or self.store.one("SELECT 1 FROM steps WHERE path = ? AND stamp = ?", relative, row["stamp"]))
+        elif found["kind"] == "lines" and change:
+            found = moved(found, change) if found["words"] else from_sound(full, self.run) if not quick else found
+        found.update(checked=not quick, trusted=bool(change) or steady is not False)
         if row["problem"] and beside["zh"]:
             with open(os.path.join(folder, beside["zh"][0]), "rb") as f:
                 raw = f.read(2_000_001)
@@ -534,8 +538,20 @@ class Engine:
                 found["current"] = {"name": beside["zh"][0], "data": base64.b64encode(raw).decode()}
         return {"reference": found, "stamp": row["stamp"]}
 
+    def trust(self, relative, stamp, found, full):
+        """Whether the subtitle inside a video is in step with what is said. None: it can't be told. Only looked at once."""
+        row = self.store.one("SELECT state FROM trust WHERE path = ? AND stamp = ?", relative, stamp)
+        if not row:
+            try:
+                state = json.dumps(trusted(found, full, self.run))
+            except (Broken, RuntimeError):
+                state = "null"
+            row = (state,)
+            self.store.write("INSERT OR REPLACE INTO trust VALUES(?, ?, ?)", relative, stamp, state)
+        return json.loads(row[0])
+
     def change_of(self, relative, stamp):
-        """(speed, shift) that brings the built-in subtitles of a video in step with its sound, if they are known to be out of step."""
+        """{speed, shift, jumps} that brings the built-in subtitles of a video in step with its sound, if they are known to be out of step."""
         row = self.store.one("SELECT change FROM steps WHERE path = ? AND stamp = ?", relative, stamp)
         return json.loads(row[0]) if row else None
 
@@ -544,7 +560,7 @@ class Engine:
         with open(os.path.join(os.path.dirname(self.full(relative)), name), "rb") as f:
             raw, kind = f.read(20_000_000), name.rsplit(".", 1)[1].lower()
         if kind in ("srt", "ass", "ssa"):
-            self.place(relative, "en", "srt", rewrite(raw, kind, lambda when: when * change[0] + change[1]), [name])
+            self.place(relative, "en", "srt", rewrite(raw, kind, Change(change)), [name])
             self.tell(kind="state", path=relative, ok=True, video=self.update(relative))
 
     def look(self, relative, body):
@@ -689,6 +705,7 @@ class Engine:
                             self.store.write("UPDATE videos SET stamp = ?, tried = CASE WHEN tried = ? THEN ? ELSE tried END, tracks = ?, known = ? WHERE path = ?",
                                              new, stamp, new, json.dumps(list_tracks(full)), json.dumps({**known, "by": by} if by else known), relative)
                             self.store.write("UPDATE steps SET stamp = ? WHERE path = ? AND stamp = ?", new, relative, stamp)
+                            self.store.write("UPDATE trust SET stamp = ? WHERE path = ? AND stamp = ?", new, relative, stamp)
                             for ident, nth, state in self.store.read("SELECT id, nth, state FROM labels WHERE path = ? ORDER BY nth", relative):
                                 if nth in places:
                                     self.store.write("UPDATE labels SET nth = ? WHERE id = ?", places[nth], ident)
@@ -736,6 +753,7 @@ class Engine:
                 with self.store.together():
                     self.store.write("UPDATE videos SET stamp = ?, tried = CASE WHEN tried = ? THEN ? ELSE tried END WHERE path = ?", new, stamp, new, relative)
                     self.store.write("UPDATE steps SET stamp = ? WHERE path = ? AND stamp = ?", new, relative, stamp)
+                    self.store.write("UPDATE trust SET stamp = ? WHERE path = ? AND stamp = ?", new, relative, stamp)
                     return {"was": stamp, "video": self.update(relative)}
 
     # --- labels of Chinese tracks ---------------------------------------------------------------
@@ -896,6 +914,7 @@ class Engine:
                 if stamp != was or not problem:
                     with self.store.together():
                         self.store.write("UPDATE steps SET stamp = ? WHERE path = ? AND stamp = ?", stamp, relative, was)
+                        self.store.write("UPDATE trust SET stamp = ? WHERE path = ? AND stamp = ?", stamp, relative, was)
                         self.store.write("UPDATE videos SET stamp = ?, tried = CASE WHEN tried = ? THEN ? ELSE tried END, tracks = ? WHERE path = ?",
                                          stamp, was, stamp, json.dumps(list_tracks(full)), relative)
                         self.tell(kind="restamp", path=relative, ok=True, was=was, video=self.update(relative),

@@ -15,6 +15,7 @@ from mkv import SUBTITLE, Mkv, NotIndexed
 from subs import PictureLines, parse, picture
 from timing import correction
 from tracks import COMMENTARY, PICTURE, SDH, TEXT, classify, is_forced
+from voices import OUT, PIECE, RATE as FINE_RATE, Change, best_spots, pack, piece
 
 CODECS = {"S_TEXT/UTF8": "subrip", "S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_TEXT/WEBVTT": "webvtt", "S_HDMV/PGS": PICTURE}
 FEWEST = 40    # fewer lines than this can't be a full subtitle
@@ -298,25 +299,47 @@ def audio_track(path):
     return min(found)[3:] if found else (0, 0)
 
 
-def from_sound(path, run):
-    """Mark each fifth of a second as louder than its surroundings or not, mostly in the range of voices."""
+def loudness(path, run, start=0, length=0):
+    """How loud the voices are and how loud everything is, fifty times a second. start and length: only that piece, in seconds."""
     import numpy
     nth, channels = audio_track(path)
     if not channels:
         raise RuntimeError("the video has no sound to compare with")
-    centre = "pan=mono|c0=FC," if channels >= 6 else ""  # surround sound keeps speech in the centre
-    raw = run(["-i", "file:" + path, "-map", f"0:a:{nth}", "-af", centre + "highpass=f=300,lowpass=f=3400",
-               "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
-    step = 8000 // RATE
+    centre = "pan=mono|c0=FC" if channels >= 6 else "aformat=channel_layouts=mono"  # surround sound keeps speech in the centre
+    raw = run([*(["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length else []), "-i", "file:" + path, "-map", f"0:a:{nth}", "-af", f"asplit[a][b];[a]{centre},highpass=f=300,lowpass=f=3400[voice];[b]aformat=channel_layouts=mono[all];"
+               "[voice][all]amerge=inputs=2,aresample=8000:async=1:first_pts=0", "-ac", "2", "-f", "mulaw", "-"])  # one byte for each, as a long film is a lot at once
+    step, small = 8000 // RATE, 8000 // FINE_RATE
     count = len(raw) // (2 * step)
     if not count:
         raise RuntimeError("the sound of the video could not be read")
-    sound = numpy.frombuffer(raw, dtype="<i2", count=count * step).reshape(-1, 4, step // 4)
-    # a few minutes at a time, because a long film would need a lot of memory at once
-    level = numpy.concatenate([10 * numpy.log10((part.astype("float32") ** 2).mean(axis=2).max(axis=1) + 1)
-                               for part in numpy.array_split(sound, count // 2000 + 1)])
+    sound, table, power = numpy.frombuffer(raw, "uint8", count=2 * count * step).reshape(-1, 2), mulaw() ** 2, []
+    for first in range(0, count, 2000):  # a few minutes at a time
+        power.append(table[sound[first * step:(first + 2000) * step]].reshape(-1, small, 2).mean(axis=1))
+    return numpy.concatenate(power)
+
+
+def from_sound(path, run):
+    """How loud the voices are: each fifth of a second louder than its surroundings or not, and the level fifty times a second. Also when nothing sounds at all."""
+    import numpy
+    power = loudness(path, run)
+    level = 10 * numpy.log10(power[:, 0].reshape(-1, 5, 2).mean(axis=2).max(axis=1) + 1)  # the loudest of five pieces
     return {"kind": "sound", "source": "the sound", "length": len(level) / RATE,
-            "loud": base64.b64encode(numpy.packbits(louder(level))).decode(), "count": len(level)}
+            "loud": base64.b64encode(numpy.packbits(louder(level))).decode(), "count": len(level),
+            "voice": pack(numpy.log10(power[:, 0] + 30)), "quiet": silent(power[:, 1])}
+
+
+def mulaw():
+    """The sound pressure for each of the 256 values of a byte."""
+    import numpy
+    byte = 255 - numpy.arange(256)
+    return (((byte & 15) * 8 + 132 << (byte >> 4 & 7)) - 132).astype("float32")
+
+
+def silent(power, least=0.35):
+    """[(start, end)] of the moments without any sound, as there are at the breaks for adverts."""
+    import numpy
+    edges = numpy.flatnonzero(numpy.diff(numpy.concatenate([[0], (power < 7).astype(int), [0]]))).reshape(-1, 2)
+    return [[float(a) / FINE_RATE, float(b) / FINE_RATE] for a, b in edges if b - a >= least * FINE_RATE]
 
 
 def louder(level):
@@ -329,18 +352,40 @@ def louder(level):
 
 
 def moved(found, change):
-    """The same lines at other times. change: (speed, shift)"""
-    speed, shift = change
-    return {**found, "source": found["source"] + ", moved to match the sound", "lines": [[round(a * speed + shift, 3), round(b * speed + shift, 3)] for a, b in found["lines"]]}
+    """The same lines at other times. change: {speed, shift, jumps}"""
+    change = Change(change)
+    return {**found, "source": found["source"] + ", moved to match the voices", "lines": [[round(change(a), 3), round(change.end(b), 3)] for a, b in found["lines"]]}
+
+
+def trusted(found, path, run):
+    """Whether the subtitle inside a video is in step with its voices, by a few short pieces: True, False or None if they don't tell.
+
+    One piece near the start, one in the middle and one near the end, where many lines start. If one isn't clear or seems off, another one near it."""
+    import numpy
+    told = []
+    for spots in best_spots(found["lines"]):
+        views = []
+        for start in spots:
+            power = loudness(path, run, start - 4, PIECE + 8)
+            off = piece(numpy.log10(power[:, 0] + 30), [(a - start + 4, b - start + 4) for a, b in found["lines"] if start <= a < start + PIECE])
+            if off is not None:
+                views.append(abs(off) <= OUT)
+                if views[-1]:
+                    break
+        if views:
+            told.append(any(views))
+    return None if not told else all(told)
 
 
 def heard(found, path, run):
-    """(lines that are in step with the sound, what had to be changed for that or None). A subtitle inside a video can be out of step with it.
+    """(lines that are in step with the voices, and the voices, what had to be changed for that or None). A subtitle inside a video can be out of step with it.
 
     The lines of a picture subtitle are shown by their own times, so there the sound itself takes their place."""
     sound = from_sound(path, run)
     change = correction(sound, [(a, b) for a, b in found["lines"]])
-    return found if not change else moved(found, change) if found["words"] else sound, change
+    if change and not found["words"]:
+        return sound, change
+    return {**(moved(found, change) if change else found), "voice": sound["voice"], "quiet": sound["quiet"]}, change
 
 
 def reference(path, run, english=None):
