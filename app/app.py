@@ -344,6 +344,9 @@ class App:
     def tell(self, server, path, inside=False):
         """Jellyfin and Plex should look at a video again. inside: the video itself changed, not only the files next to it."""
         self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+        self.tell_plex(server, path, inside)
+
+    def tell_plex(self, server, path, inside=False):
         if self.plex and self.plex.key():
             self.store.write("INSERT INTO plexes VALUES(?, ?, ?, ?) ON CONFLICT(server, path) DO UPDATE SET since = excluded.since, inside = max(inside, excluded.inside)", server, path, time.time(), int(inside))
             self.plex_later = 0
@@ -409,6 +412,7 @@ class App:
         if row and not self.store.one("SELECT 1 FROM videos WHERE server = ? AND (path = ? OR stamp != '' AND stamp = ?)", server, path, row["stamp"]) and self.store.one(
                 "SELECT 1 FROM videos WHERE server = ?", server):
             self.store.write("INSERT OR IGNORE INTO arrivals VALUES(?, ?, ?)", server, path, time.time())
+            self.tell_plex(server, path)
         title = self.remember(server, row) if row else None
         if kind == "scan" and ok:
             self.library(server, message["videos"])
@@ -512,6 +516,7 @@ class App:
             title = self.remember(server, row, before.get(row["path"], ("", "")))
             if before and row["path"] not in before and (not row["stamp"] or row["stamp"] not in known):
                 self.store.write("INSERT OR IGNORE INTO arrivals VALUES(?, ?, ?)", server, row["path"], time.time())
+                self.tell_plex(server, row["path"])
             if before and row["stamp"] not in known and not row["zh"] and not row["unsaved"]:
                 self.arrived(title)
 
@@ -2516,6 +2521,12 @@ class App:
                 self.plex.learned = now
                 for server in list(self.plex.folders or self.servers):
                     self.match_plex(server)
+                if self.plex_matched[0]:  # videos that Plex doesn't have: it may not have looked since they came. Given up after an hour, as its library may leave them out
+                    there = self.plex.paths()
+                    for server, folder in self.plex.folders.items():
+                        for path, in self.store.read("SELECT path FROM videos WHERE server = ?", server):
+                            if f"{folder}/{path}" not in there:
+                                self.store.write("INSERT OR IGNORE INTO plexes VALUES(?, ?, ?, 0)", server, path, time.time() - 82800)
                 for (server, folder), imdb in self.plex.shows().items():
                     self.store.write("UPDATE titles SET imdb = ? WHERE server = ? AND folder = ? AND imdb = ''", imdb, server, folder)
             rows = self.store.read("SELECT server, path, since, inside FROM plexes")
