@@ -2551,8 +2551,8 @@ class App:
                     try:
                         found += [{"app": name, "file": file, "at": at, "paused": paused, "ours": next(((server, file[len(folder) + 1:]) for server, folder in player.folders.items() if file.startswith(folder + "/")), None)}
                                   for file, at, paused in player.now()]
-                    except (OSError, ValueError, KeyError, TypeError):
-                        pass
+                    except Exception as error:  # an odd answer must not keep anything from being trimmed
+                        print(f"{name} can't tell who is watching: {type(error).__name__}", flush=True)
             self.playing, self.watched = found, (time.monotonic(), bool(found))
         return self.watched[1]
 

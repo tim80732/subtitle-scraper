@@ -14,6 +14,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Overview** counts what is clean instead of what has Chinese, and Last finished has subtitles and timing too, not only trimming.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
 - Extra tracks are kept until you untick them, except where players start with a dub.
+- An odd answer from Plex or Jellyfin about who is watching no longer keeps videos from being trimmed.
 
 ## 1.3.0 — 2026-12-30
 
