@@ -331,8 +331,9 @@ label.track { cursor: pointer; }
 .ln { display: flex; align-items: center; gap: 14px; }
 .ln > .grow { flex: 1; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .bt { display: flex; gap: 8px; flex: none; }
-.more { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 14px; }
-.more button.plain, .end button.plain { padding-left: 0 !important; }
+.also { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 14px; }
+.also a { text-decoration: none; }
+.also button.plain, .end button.plain { padding: 0 !important; min-height: 0 !important; }
 .fd { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: 12px; margin-bottom: 9px; }
 .fd input, .fd select { width: 100%; }
 .help { margin: 12px 0 2px; padding-left: 18px; }

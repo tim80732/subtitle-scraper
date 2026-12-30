@@ -1234,11 +1234,11 @@ function drawPlex(plex, videos) {
   const cancel = (text = 'Cancel') => button(text, does(async () => { await call('api/plex/cancel', {}); }), { key: 'plexcancel' });
   // a link to the app itself, which sends the new tab on to Plex. A tab that is opened empty first is often blocked
   const start = text => el('a', { className: 'button main', href: 'plex/signin', target: '_blank', rel: 'noopener', key: 'plexsign', onclick: () => { for (const wait of [700, 2000]) setTimeout(() => refresh(true), wait); } }, text);
-  const more = el('div', { className: 'more' }, button('Enter address and token instead', () => { opened.add('plexself'); refresh(true); }, { className: 'plain', key: 'plexself' }));
+  const more = el('div', { className: 'also' }, button('Enter address and token instead', () => { opened.add('plexself'); refresh(true); }, { className: 'plain', key: 'plexself' }));
   const leave = plex.key && button('Disconnect', does(async () => { await call('api/plex/leave', {}); return 'Plex is disconnected'; }), { key: 'plexleave' });
-  if (signing && signing.state === 'waiting') return box(said("Allow the app on Plex's page", 'Then come back. It goes on by itself', cancel()), el('div', { className: 'more' }, el('a', { href: signing.link, target: '_blank', rel: 'noopener noreferrer', key: 'plexagain' }, 'Open the page again')));
+  if (signing && signing.state === 'waiting') return box(said("Allow the app on Plex's page", 'Then come back. It goes on by itself', cancel()), el('div', { className: 'also' }, el('a', { href: signing.link, target: '_blank', rel: 'noopener noreferrer', key: 'plexagain' }, 'Open the page again')));
   if (signing && signing.state === 'looking') return box(said('Looking for your videos', 'This can take a minute', cancel()));
-  if (signing && signing.state === 'choose') return box(said('Which server plays these videos?', '', cancel()), signing.servers.map(one => el('div', { className: 'more' }, said(one.name, one.there ? has(one.found, videos) : "Can't be reached from here",
+  if (signing && signing.state === 'choose') return box(said('Which server plays these videos?', '', cancel()), signing.servers.map(one => el('div', { className: 'also' }, said(one.name, one.there ? has(one.found, videos) : "Can't be reached from here",
     one.there && button('Use', does(async () => { await call('api/plex/choose', { id: one.id }); return `${one.name} is connected`; }), { key: 'plexuse' + one.id, className: 'same', 'aria-label': `Use ${one.name}` })))));
   if (signing) return box(said(signing.why, '', cancel('Close'), start('Try again')));
   if (plex.state === 'connected' && plex.found !== 0) { opened.delete('plexself'); return box(said(plex.name || host(plex.address), has(plex.found, videos) + (plex.found && plex.found < videos && plex.asked ? `. Plex is asked to look for the other ${videos - plex.found}` : ''), leave)); }
