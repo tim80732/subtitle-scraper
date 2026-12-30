@@ -48,6 +48,10 @@ class Wrong(Exception):
     """A request that can't be answered: (status, text)."""
 
 
+class Elsewhere(str):
+    """An address that the browser should open instead."""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "Subtitle-Scraper", "", 90
     app = engine = hook = None
@@ -95,6 +99,11 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 traceback.print_exc()
                 raise Wrong(500, "Something went wrong on the server") from None
+            if isinstance(result, Elsewhere):
+                self.send_response(302)
+                for name, value in {**HEADERS, "Location": result, "Content-Length": "0"}.items():
+                    self.send_header(name, value)
+                return self.end_headers()
             self.reply(*result if isinstance(result, tuple) else (result,))
         except Wrong as error:
             self.close_connection = self.close_connection or self.unread  # what wasn't read would look like the next request
@@ -139,6 +148,13 @@ class Handler(BaseHTTPRequestHandler):
             return app.uploads()
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
+        if path == "/plex/signin":  # opened in a new tab by the button on the page
+            if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+                raise Wrong(403, "Only the page of this app can do that")
+            try:
+                return Elsewhere(app.sign_in())
+            except Unusable as error:
+                return f"<!doctype html><meta charset=utf-8><title>Subtitle Scraper</title><p>{error}. Close this tab and try again.".encode(), TYPES[".html"]
         name = "index.html" if path == "/" else path[1:]
         if name in os.listdir(PAGE):
             with open(os.path.join(PAGE, name), "rb") as f:
@@ -256,8 +272,6 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 raise Unusable(str(error)) from None
             return app.plex_about()
-        elif path == "/api/plex/signin":
-            return {"link": app.sign_in()}
         elif path == "/api/plex/cancel":
             app.signing = None
         elif path == "/api/plex/choose":

@@ -2536,6 +2536,8 @@ class App:
                     if (server, path) not in unknown or time.time() - since > 86400:
                         self.store.write("DELETE FROM plexes WHERE server = ? AND path = ? AND since = ?", server, path, since)
                 self.plex_later = now + 300  # one that it doesn't know yet is asked for again later
+                if len(unknown) < len(rows) and any(self.plex_matched[0] is not None and self.plex_matched[0] < total for total, in self.store.read("SELECT count(*) FROM videos GROUP BY server")):
+                    self.match_plex(rows[0][0])  # there may be more of them now
         except Exception as error:
             self.plex_state = "not reachable"
             print(f"Plex: {type(error).__name__}", flush=True)
@@ -2543,7 +2545,7 @@ class App:
     def plex_about(self):
         """For the page. The key itself is never shown."""
         return {"address": self.plex.address, "key": bool(self.plex.key()), "state": self.plex_state, "folder": next(iter(self.plex.folders.values()), ""),
-                "found": self.plex_matched[0], "example": self.plex_matched[1], "name": self.plex_name, "signing": self.signing and {
+                "found": self.plex_matched[0], "asked": bool(self.store.one("SELECT 1 FROM plexes")), "example": self.plex_matched[1], "name": self.plex_name, "signing": self.signing and {
                     "state": self.signing.state, "link": self.signing.link, "why": self.signing.why,
                     "servers": [{"id": one.ident, "name": one.name, "found": one.has, "there": bool(one.address)} for one in self.signing.servers]}} if self.plex else {}
 

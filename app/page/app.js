@@ -6,7 +6,6 @@ const work = document.querySelector('#work');
 let shown = '', timer = 0, noteTimer = 0;
 const opened = new Set(), picked = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
-let draft = null, solverDraft = null;  // what was typed in the settings but not saved yet
 
 // --- small helpers ----------------------------------------------------------------------------
 function el(tag, props, ...kids) {
@@ -1145,7 +1144,7 @@ function drawSettings(data) {
   const check = (name, checked, given) => el('input', { type: 'checkbox', checked, key: name, onchange: event => change(given(event.target.checked)) });
   const select = (name, value, choices, given) => el('select', { key: name, onchange: event => change(given(event.target.value)) },
     choices.map(([key, text]) => el('option', { value: key, selected: key === value }, text)));
-  const links = el('div', {}, button('Show the link', async () => {
+  const links = el('div', { className: 'before' }, button('Show the link', async () => {
     try {
       const { link } = await call('api/links');
       links.replaceChildren(el('div', { className: 'field' }, el('input', { type: 'text', readOnly: true, value: link.startsWith('http') ? link : location.origin + link, 'aria-label': 'Link', onfocus: event => event.target.select() })));
@@ -1180,123 +1179,101 @@ function drawSettings(data) {
         app('Plex', 'Shows new subtitles and trimmed videos right away', plexTag(plex), () => drawPlex(plex, data.counts.videos)),
         app('Jellyfin', 'Shows new subtitles and trimmed videos right away', playerTag(jellyfin), () => drawPlayer(jellyfin, data.counts.videos, 'Jellyfin')),
         app('FlareSolverr', "Gets past r3sub's browser check", tag(...(SOLVER_STATES[solver.state] || [solver.state, 'bad'])), () => drawSolver(solver)),
-        app('Link for Sonarr and Radarr', 'Tells the app about a new video right away', null, () => [el('div', { className: 'line' }, el('div', { className: 'grow' },
-          sub('Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))])),
+        app('Link for Sonarr and Radarr', 'Tells the app about a new video right away', null, () => box(el('div', { className: 'sub' }, 'Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))),
       el('h3', {}, 'Library'),
       el('div', { className: 'rows' }, row('Look for new videos', '', ['Also done by itself every day at 05:20'], button('Look now', does(async () => { await call('api/scan', {}); return 'Looking'; }))),
         setting('Fix unclear Chinese labels in the video', ['Changes only the label, never picture, sound or subtitles. Files that a torrent still uses wait until it\'s gone'], check('fix', options.fix_labels, on => ({ fix_labels: on }))))))];
 }
 
+// --- connected apps ----------------------------------------------------------------------------
+// All look the same: what it is connected to and one button, or the fields to fill in.
+const drafts = {}, changing = new Set();  // what was typed but not saved yet, and the apps whose fields are open although they work
+const box = (...kids) => el('div', { className: 'box' }, kids), host = address => address.replace(/^https?:\/\//, '');
+const said = (text, details, ...buttons) => el('div', { className: 'ln' }, el('div', { className: 'grow' }, text, details && sub(details)), buttons.flat().some(Boolean) && el('div', { className: 'bt' }, buttons));
+
+// fields: [[part, label, placeholder, a list to choose from]]. save: sends what was typed, and returns [whether it works now, what to say]
+function drawApp(name, saved, { works, title, details, fields, help, question = 'Where do I find these?', save, back }) {
+  const small = name.toLowerCase(), now = { ...saved, key: '', ...drafts[name] }, type = (part, value) => { drafts[name] = { ...drafts[name], [part]: value }; };
+  if (works && !changing.has(name)) return box(said(title, details, button('Change', () => { changing.add(name); refresh(true); }, { key: 'change' + small, 'aria-label': `Change ${name}` })));
+  const leave = () => { changing.delete(name); delete drafts[name]; }, how = small + 'how';
+  const field = ([part, label, placeholder, list]) => el('label', { className: 'fd' }, el('span', {}, label), list
+    ? el('select', { key: small + part, onchange: event => type(part, event.target.value) }, list.map(value => el('option', { value, selected: value === now[part] }, value)))
+    : el('input', { type: part === 'key' ? 'password' : 'text', value: now[part], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': `${label} of ${name}`, key: small + part, oninput: event => type(part, event.target.value) }));
+  return box(details && !works && el('div', { className: 'sub before' }, details), fields.map(field), opened.has(how) && el('ul', { className: 'sub help' }, help.map(one => el('li', {}, one))),
+    el('div', { className: 'ln end' }, el('div', { className: 'grow' }, button(question, () => { if (!opened.delete(how)) opened.add(how); refresh(true); }, { className: 'plain', key: how, 'aria-expanded': String(opened.has(how)) })),
+      el('div', { className: 'bt' }, (works || back) && button('Cancel', () => { leave(); if (back) back(); refresh(true); }, { key: 'cancel' + small }), button('Save and test', does(async () => {
+        const [good, words] = await save({ ...saved, key: '', ...drafts[name] });
+        if (good) leave(); else delete drafts[name];
+        return words;
+      }), { key: 'save' + small, className: 'main' }))));
+}
+const outcome = (state, states) => `Saved, but: ${(states[state] || [state])[0].toLowerCase()}`;
+
 const PLAYER_STATES = { connected: ['Connected', 'ok'], 'no key': ['Not used', ''], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] };
 const playerTag = player => tag(...(player.state === 'connected' && player.found === 0 ? ['No videos found', 'warn'] : player.state === 'no key' && player.address ? ['Without a key', 'warn'] : PLAYER_STATES[player.state] || [player.state, 'bad']));
-const serviceStates = service => ({ connected: ['Connected', 'ok'], 'no key': service.address ? ['Without a key', 'warn'] : ['Not used', ''], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] });
+const serviceStates = service => ({ ...PLAYER_STATES, 'no key': service.address ? ['Without a key', 'warn'] : ['Not used', ''] });
 const serviceTag = service => tag(...(serviceStates(service)[service.state] || [service.state, 'bad']));
 const SOLVER_STATES = { connected: ['Connected', 'ok'], off: ['Not used', ''], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'], 'something else answers': ["That isn't FlareSolverr", 'bad'] };
 
-// Jellyfin and Plex: an address, a key, and where they have the videos
-const PLAYERS = {
-  Jellyfin: { port: 8096, key: 'API key', where: 'Make one in Jellyfin under Dashboard, API Keys', path: 'Open its ⋮ menu and choose Media Info.' },
-  Plex: { port: 32400, key: 'Token', where: 'In Plex Web, open any film, then ⋯, Get Info, View XML. The address of that page ends with X-Plex-Token=, and what follows is the token', path: 'Open its ⋯ menu and choose Get Info.' },
-};
+const has = (found, videos) => (found === null ? '' : found === videos ? `All ${videos} of your videos` : found ? `${found} of your ${amount(videos, 'video')}` : 'None of your videos');
+const FOLDER = name => `Media folder: how ${name} names the folder with your movies and tv, such as /data/media. Leave it empty, and the app finds it by comparing file names`;
+const KEYS = { Jellyfin: ['Address: what you open Jellyfin with, such as http://192.0.2.10:8096', 'API key: make one in Jellyfin under Dashboard, API Keys', FOLDER('Jellyfin')],
+  Plex: ['Address: usually http://, the address of your server, and :32400', 'Token: in Plex Web, open any film, then ⋯, Get Info, View XML. The address of that page ends with X-Plex-Token=, and what follows is the token', FOLDER('Plex')] };
+const drawPlayer = (player, videos, name, more) => drawApp(name, { address: player.address, folder: player.folder }, {
+  works: player.state === 'connected' && player.found !== 0, title: host(player.address), details: player.state === 'connected' && player.found === 0 ? `${name} answers, but none of your videos was found there. Empty the media folder and save, and the app looks for it` : has(player.found, videos),
+  fields: [['address', 'Address', `http://…:${name === 'Plex' ? 32400 : 8096}`], ['key', name === 'Plex' ? 'Token' : 'API key', player.key ? 'Saved' : ''], ['folder', 'Media folder', 'Found by itself']], help: KEYS[name], ...more,
+  save: async given => {
+    const { state, found } = await call('api/' + name.toLowerCase(), given);
+    return [state === 'connected' && found > 0, state === 'no key' ? 'Saved' : state !== 'connected' ? outcome(state, PLAYER_STATES) : found ? `${name} is connected, and your videos were found` : `${name} is connected, but your videos were not found there`];
+  } });
+
 // Plex tells the app its address and a token once the user has allowed that on Plex's own page
 const plexTag = plex => (plex.signing ? { waiting: tag('Waiting', 'blue'), looking: tag('Looking', 'blue'), choose: tag('Choose a server', 'warn'), failed: tag('Not connected', 'bad') }[plex.signing.state] : playerTag(plex));
-async function signIn() {
-  const page = window.open('', '_blank');  // right at the click, or the browser takes it for an advert
-  if (page) page.opener = null;
-  try {
-    const { link } = await call('api/plex/signin', {});
-    if (page) page.location.replace(link);
-  } catch (error) { if (page) page.close(); say(error.message); }
-  refresh(true);
-}
 function drawPlex(plex, videos) {
-  const { signing } = plex, line = (text, details, ...buttons) => el('div', { className: 'line' }, el('div', { className: 'grow' }, text, details && sub(details)), buttons);
-  const cancel = (text = 'Cancel') => button(text, does(async () => { await call('api/plex/cancel', {}); }), { key: 'plexcancel' }), start = text => button(text, signIn, { key: 'plexsign', className: 'main' });
-  const has = found => (found ? `Has ${found} of ${amount(videos, 'video')}` : 'None of your videos');
-  if (signing && signing.state === 'waiting') return [line('Allow the app on the page that opened', 'This goes on by itself as soon as you have', cancel()), el('p', { className: 'sub again' }, el('a', { href: signing.link, target: '_blank', rel: 'noopener noreferrer', key: 'plexagain' }, 'Open the page again'))];
-  if (signing && signing.state === 'looking') return line('Looking for your videos', 'This can take a minute', cancel());
-  if (signing && signing.state === 'choose') return [line('Which server plays these videos?', '', cancel()), signing.servers.map(one => line(one.name, one.there ? has(one.found) : "Can't be reached from here",
-    one.there && button('Use', does(async () => { await call('api/plex/choose', { id: one.id }); return `${one.name} is connected`; }), { key: 'plexuse' + one.id, className: 'same', 'aria-label': `Use ${one.name}` })))];
-  const byHand = el('details', { className: 'how byhand', open: opened.has('plexself'), ontoggle: event => { if (event.target.open === opened.has('plexself')) return; if (event.target.open) opened.add('plexself'); else opened.delete('plexself'); refresh(true); } },
-    el('summary', { key: 'plexself' }, 'Enter it yourself'), opened.has('plexself') && el('div', { className: 'form' }, drawPlayer(plex, videos, 'Plex')));
+  const { signing } = plex, self = opened.has('plexself');
+  const cancel = (text = 'Cancel') => button(text, does(async () => { await call('api/plex/cancel', {}); }), { key: 'plexcancel' });
+  // a link to the app itself, which sends the new tab on to Plex. A tab that is opened empty first is often blocked
+  const start = text => el('a', { className: 'button main', href: 'plex/signin', target: '_blank', rel: 'noopener', key: 'plexsign', onclick: () => { for (const wait of [700, 2000]) setTimeout(() => refresh(true), wait); } }, text);
+  const more = el('div', { className: 'more' }, button('Enter address and token instead', () => { opened.add('plexself'); refresh(true); }, { className: 'plain', key: 'plexself' }));
   const leave = plex.key && button('Disconnect', does(async () => { await call('api/plex/leave', {}); return 'Plex is disconnected'; }), { key: 'plexleave' });
-  if (signing) return [line(signing.why, '', cancel('Close'), start('Try again')), byHand];
-  if (plex.state === 'connected') return [line(plex.name || plex.address, plex.found === null ? '' : has(plex.found) + (plex.example ? `, for example ${plex.example}` : ''), leave), byHand];
-  if (plex.state === 'checking') return [line('Checking the connection', '', leave), byHand];
-  return [line(plex.key ? 'Connect it again' : 'Connect your Plex account', "Plex's own page opens, and you allow the app there. The app never sees your password", leave, start('Sign in with Plex')), byHand];
-}
-const playerDrafts = {};  // what was typed but not saved yet
-function drawPlayer(player, videos, name) {
-  const small = name.toLowerCase(), told = PLAYERS[name], now = { address: player.address, key: '', folder: player.folder, ...playerDrafts[name] }, connected = player.state === 'connected';
-  const field = (part, label, placeholder) => el('input', { type: part === 'key' ? 'password' : 'text', value: now[part], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
-    key: small + part, oninput: event => { playerDrafts[name] = { ...playerDrafts[name], [part]: event.target.value }; } });
-  const line = (label, details, input, more) => el('div', { className: 'line wide' }, el('div', { className: 'grow' }, label, sub(details), more), input);
-  const byHand = el('details', { className: 'how', open: opened.has(small + 'how'), ontoggle: event => { if (event.target.open) opened.add(small + 'how'); else opened.delete(small + 'how'); } },
-    el('summary', { key: small + 'how' }, 'How to find it yourself'),
-    el('ol', { className: 'sub' }, el('li', {}, `In ${name}, open any film that is on this server.`), el('li', {}, told.path),
-      el('li', {}, 'Look at its path, for example ', el('code', {}, el('b', {}, '/data/media'), '/movies/Tenet (2020)/Tenet (2020).mkv')),
-      el('li', {}, 'Copy only the part before /movies or /tv. Here that is ', el('code', {}, el('b', {}, '/data/media')))));
-  const matched = connected && player.found !== null && (player.found ? sub(`${name} has ${player.found} of ${amount(videos, 'video')} there, for example ${player.example}`)
-    : sub(player.folder ? `None of your videos is in that folder in ${name}. Empty the field and save, and the app looks for the right one` : `The app couldn't find your videos in ${name}. Does a library there have the same files?`));
-  return [
-    line('Address', [`After adding a subtitle or trimming a video, the app asks ${name} to look at that one video again, so it shows up without a library scan. A video that someone is watching isn't replaced, and planned trimming waits`], field('address', `Address of ${name}`, `http://…:${told.port}`)),
-    line(told.key, [`${told.where}. It stays on the server and is never shown again`], field('key', `${name} ${told.key}`, player.key ? 'Saved' : `Paste the ${told.key.replace('T', 't')} here`)),
-    line(`Media folder in ${name}`, [`The same video can have another path in ${name} than in this app. With the wrong folder, new subtitles are saved but ${name} is never told about them.`, 'Leave this empty, and the app finds it by comparing file names'].join(' '),
-      field('folder', `Media folder in ${name}`, 'Empty: found by itself'), byHand),
-    el('div', { className: 'line' }, el('div', { className: 'grow' }, matched),
-      button('Save and test', does(async () => {
-        const { state, found } = await call('api/' + small, { address: player.address, folder: player.folder, key: '', ...playerDrafts[name] });
-        delete playerDrafts[name];
-        return state !== 'connected' ? `Saved, but: ${(PLAYER_STATES[state] || [state])[0].toLowerCase()}` : found ? `${name} is connected, and your videos were found` : `${name} is connected, but your videos were not found there`;
-      }), { key: 'save' + small }))];
+  if (signing && signing.state === 'waiting') return box(said("Allow the app on Plex's page", 'Then come back. It goes on by itself', cancel()), el('div', { className: 'more' }, el('a', { href: signing.link, target: '_blank', rel: 'noopener noreferrer', key: 'plexagain' }, 'Open the page again')));
+  if (signing && signing.state === 'looking') return box(said('Looking for your videos', 'This can take a minute', cancel()));
+  if (signing && signing.state === 'choose') return box(said('Which server plays these videos?', '', cancel()), signing.servers.map(one => el('div', { className: 'more' }, said(one.name, one.there ? has(one.found, videos) : "Can't be reached from here",
+    one.there && button('Use', does(async () => { await call('api/plex/choose', { id: one.id }); return `${one.name} is connected`; }), { key: 'plexuse' + one.id, className: 'same', 'aria-label': `Use ${one.name}` })))));
+  if (signing) return box(said(signing.why, '', cancel('Close'), start('Try again')));
+  if (plex.state === 'connected' && plex.found !== 0) { opened.delete('plexself'); return box(said(plex.name || host(plex.address), has(plex.found, videos) + (plex.found && plex.found < videos && plex.asked ? `. Plex is asked to look for the other ${videos - plex.found}` : ''), leave)); }
+  if (self) return drawPlayer(plex, videos, 'Plex', { back: () => opened.delete('plexself') });
+  if (plex.state === 'checking') return box(said('Checking the connection', '', leave));
+  return box(said(plex.state === 'connected' ? 'None of your videos is on this server' : plex.key ? `${plex.name || host(plex.address)} ${plex.state === 'key refused' ? 'no longer lets the app in' : "can't be reached"}` : 'Allow the app in your Plex account', plex.key ? (plex.state === 'key refused' ? 'Sign in again to allow it' : 'It may be off for a moment. If its address changed, sign in again to find the new one') : "On Plex's own page. The app never sees your password", leave, start('Sign in with Plex')), more);
 }
 
-const services = {};  // what was typed for Sonarr and Radarr but not saved yet
-function drawSonarr(service, name) {
-  const states = serviceStates(service);
-  const now = { address: service.address, key: '', ...services[name] }, small = name.toLowerCase(), shows = name === 'Sonarr';
-  const field = (part, label, placeholder) => el('input', { type: part === 'key' ? 'password' : 'text', value: now[part], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
-    key: small + part, oninput: event => { services[name] = { ...services[name], [part]: event.target.value }; } });
-  return el('div', { className: 'line' }, el('div', { className: 'grow' },
-    sub(`Tells the app which language a ${shows ? 'show' : 'movie'} was made in, so that trimming keeps the original sound.${shows ? ' Also opens the page of a show where another release has Chinese.' : ''} The key is under Settings, General in ${name}. Nothing is downloaded or changed by the app`),
-    el('div', { className: 'field' }, field('address', `Address of ${name}`, `http://…:${shows ? 8989 : 7878}`), field('key', `${name} API key`, service.key ? 'Key: saved' : 'API key'), button('Save and test', does(async () => {
-      const { state, shows: count } = await call('api/' + small, { address: service.address, key: '', ...services[name] });
-      delete services[name];
-      return state === 'connected' ? `${name} is connected, with ${amount(count, shows ? 'show' : 'movie')}` : state === 'no key' ? 'Saved' : `Saved, but: ${(states[state] || [state])[0].toLowerCase()}`;
-    }), { key: 'save' + small }))));
-}
+const drawSonarr = (service, name) => {
+  const shows = name === 'Sonarr', word = shows ? 'show' : 'movie';
+  return drawApp(name, { address: service.address }, { works: service.state === 'connected', title: host(service.address), details: service.state === 'connected' && amount(service.shows, word),
+    fields: [['address', 'Address', `http://…:${shows ? 8989 : 7878}`], ['key', 'API key', service.key ? 'Saved' : '']],
+    help: [`Address: what you open ${name} with`, `API key: in ${name} under Settings, General`, `The app only reads which language a ${word} was made in${shows ? ', and the page of a show for a link' : ''}. It never downloads or changes anything there`],
+    save: async given => {
+      const { state, shows: count } = await call('api/' + name.toLowerCase(), given);
+      return [state === 'connected', state === 'connected' ? `${name} is connected, with ${amount(count, word)}` : state === 'no key' ? 'Saved' : outcome(state, serviceStates(service))];
+    } });
+};
 
-function drawSolver(solver) {
-  const states = SOLVER_STATES;
-  return el('div', { className: 'line' }, el('div', { className: 'grow' }, sub('Gets past r3sub\'s browser check, so you don\'t have to download yourself. Use one on the same internet connection as this app. Leave empty to go without'),
-    el('div', { className: 'field' }, el('input', { type: 'text', value: solverDraft === null ? solver.address : solverDraft, placeholder: 'http://…:8191', autocomplete: 'off', spellcheck: false, 'aria-label': 'Address of FlareSolverr', key: 'solver',
-      oninput: event => { solverDraft = event.target.value; } }),
-    button('Save and test', does(async () => {
-      const { state } = await call('api/solver', { address: solverDraft === null ? solver.address : solverDraft });
-      solverDraft = null;
-      return { connected: 'FlareSolverr is connected', off: 'Saved. The app goes without FlareSolverr' }[state] || `Saved, but: ${(states[state] || [state])[0].toLowerCase()}`;
-    }), { key: 'savesolver' }))));
-}
+const drawSolver = solver => drawApp('FlareSolverr', { address: solver.address }, { works: solver.state === 'connected', title: host(solver.address), details: '', fields: [['address', 'Address', 'http://…:8191']], question: 'What is this?',
+  help: ["r3sub sometimes only lets browsers in. FlareSolverr is a small app that opens the page for this one, so you don't have to download yourself", 'It has to use the same internet connection as this app', 'Leave the address empty to go without'],
+  save: async ({ address }) => {
+    const { state } = await call('api/solver', { address });
+    return [state === 'connected', { connected: 'FlareSolverr is connected', off: 'Saved. The app goes without FlareSolverr' }[state] || outcome(state, SOLVER_STATES)];
+  } });
 
 function drawAI(ai) {
-  const now = draft || { address: ai.address, model: ai.model, key: '' }, type = (name, value) => { draft = { ...now, ...draft, [name]: value }; };
-  const field = (name, label, more) => el('input', { type: name === 'key' ? 'password' : 'text', value: now[name], autocomplete: 'off', spellcheck: false, 'aria-label': label,
-    key: 'ai' + name, oninput: event => type(name, event.target.value), ...more });
-  const line = (label, details, input) => el('label', { className: 'line wide' }, el('div', { className: 'grow' }, label, sub(details)), input);
-  const listed = ai.models.length > 0 && now.address === ai.address;
-  return [
-    line('Address', ['Reads picture subtitles, and checks that a download says the same as the video. Any OpenAI-compatible API with a model that can see pictures. Only a few subtitle lines are sent there. Without it, the app asks you'],
-      field('address', 'Address', { placeholder: 'http://…:8000/v1' })),
-    line('Model', [], listed ? el('select', { key: 'aimodel', onchange: event => type('model', event.target.value) },
-      [...new Set([now.model, ...ai.models])].filter(Boolean).map(name => el('option', { value: name, selected: name === now.model }, name)))
-      : field('model', 'Model', { placeholder: 'Empty: the first one it has' })),
-    line('Key', ["Leave empty if it doesn't need one"], field('key', 'Key', { placeholder: ai.key ? 'Saved' : 'None' })),
-    el('div', { className: 'line' }, el('div', { className: 'grow' }, ai.state === 'connected' && ai.took > 0 && el('span', { className: 'sub' }, `It read a test picture in ${ai.took} s`)),
-    button('Save and test', does(async () => {
-      const { state } = await call('api/ai', { address: '', model: '', key: '', ...now, ...draft });
-      draft = null;
-      return { connected: 'The AI can read subtitles', off: 'Saved. The app asks you instead' }[state] || `Saved, but: ${(AI_STATES[state] || [state])[0].toLowerCase()}`;
-    }), { key: 'saveai' }))];
+  const typed = drafts.AI || {}, listed = ai.models.length > 0 && (typed.address === undefined || typed.address === ai.address);
+  return drawApp('AI', { address: ai.address, model: ai.model }, { works: ai.state === 'connected', title: host(ai.address), details: [ai.model, ai.took > 0 && `read a test picture in ${ai.took} s`].filter(Boolean).join(', '),
+    fields: [['address', 'Address', 'http://…:8000/v1'], ['model', 'Model', 'The first one it has', listed && [...new Set([typed.model || ai.model, ...ai.models])].filter(Boolean)], ['key', 'Key', ai.key ? 'Saved' : 'Only if it needs one']], question: 'What do I need?',
+    help: ['Any OpenAI-compatible API with a model that can see pictures, also one on your own computer', 'It reads picture subtitles, and checks that a download says the same as the video. Only a few subtitle lines are sent there', 'Without it, the app asks you'],
+    save: async given => {
+      const { state } = await call('api/ai', given);
+      return [state === 'connected', { connected: 'The AI can read subtitles', off: 'Saved. The app asks you instead' }[state] || outcome(state, AI_STATES)];
+    } });
 }
 
 addEventListener('hashchange', open);
