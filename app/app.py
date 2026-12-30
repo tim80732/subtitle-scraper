@@ -77,8 +77,9 @@ CREATE TABLE IF NOT EXISTS checks(server TEXT, path TEXT, at REAL, state TEXT, o
 CREATE TABLE IF NOT EXISTS delays(server TEXT, path TEXT, at REAL, shift REAL, placed INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS checking(server TEXT, path TEXT, lib INTEGER DEFAULT 0, first INTEGER DEFAULT 0, since REAL DEFAULT 0, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS arrivals(server TEXT, path TEXT, at REAL, PRIMARY KEY(server, path));
-CREATE TABLE IF NOT EXISTS sent(address TEXT PRIMARY KEY, title INTEGER, at REAL);
+CREATE TABLE IF NOT EXISTS sent(address TEXT PRIMARY KEY, title INTEGER, episode TEXT, at REAL);
 """
+UNDER_WAY, PATIENCE = ("wait", "compare"), 1800  # links that the agent got, and how long the app waits for a file
 Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched hd picked")
 Video = collections.namedtuple("Video", "path stamp zh problem")
 
@@ -275,7 +276,7 @@ class App:
                 self.store.set("given", True)
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
-        self.failed, self.ticks, self.sizes = set(), 0, {}
+        self.failed, self.ticks, self.sizes, self.handing = set(), 0, {}, threading.Lock()
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
         self.matched = None, ""  # how many videos Jellyfin has in its media folder, and the path of one
         if not self.store.setting("runs"):  # what was added before the stages were remembered
@@ -1451,21 +1452,28 @@ class App:
         view, items = self.overview(), []
         moving = {*view["progress"]["waiting"], *(run["title"] for run in view["progress"]["now"])}
         for title in view["hand"]["titles"] + view["missing"]:
-            offers, hd = title.get("offers") or [], title.get("hd") or {}
-            if title["id"] in moving or title["state"] == "skipped" or not (offers or hd.get("links")):
+            if title["id"] in moving or title["state"] == "skipped" or not self.links_of(title)[0]:
                 continue
-            missing = sorted(short(v.path).rsplit(" ", 1)[-1] for v in self.wanted(title["id"])) if not title["film"] else []
-            season = self.title(title["id"]).season
-
-            def link(site, one, episode=""):
-                return {"site": site, "url": one["address"], "file": one["title"], "for": episode}
-            best = [link("r3sub", offers[0])] if offers else [link("SubHD", one, f"S{season:02}{one['label']}" if re.fullmatch(r"E\d+", one["label"]) else "") for one in hd["links"]]
-            others = [link("r3sub", one) for one in offers[1:]] + [link("SubHD", one) for one in (hd.get("links", []) if offers else []) + hd.get("more", [])]
+            offers, hd, (best, others) = title.get("offers") or [], title.get("hd") or {}, self.links_of(title)
+            missing = self.numbers(title["id"])
             other = title.get("other")
             items.append({"id": title["id"], "name": title["name"], "film": title["film"], "version": title["version"], "missing": missing, "episodes": title["total"],
                           "about": offers[0]["about"] if offers else hd.get("about", ""), "links": best, "others": others,
                           "or_replace_video": {"release": [made["group"] for made in other["good"]], "sonarr": other["link"]} if other else None})
         return {"server": self.name, "count": len(items), "items": sorted(items, key=lambda item: item["name"])}
+
+    def numbers(self, ident):
+        """The episodes of a season that need Chinese, like S01E02."""
+        return sorted(short(v.path).rsplit(" ", 1)[-1] for v in self.wanted(ident)) if self.title(ident).season >= 0 else []
+
+    def links_of(self, entry):
+        """(the best links for a title of the overview, the others)"""
+        offers, hd, season = entry.get("offers") or [], entry.get("hd") or {}, self.title(entry["id"]).season
+
+        def link(site, one):
+            return {"site": site, "url": one["address"], "file": one["title"], "for": f"S{season:02}{one['label']}" if site == "SubHD" and season >= 0 and re.fullmatch(r"E\d+", one["label"]) else ""}
+        first, more = ([link(site, one) for one in some] for site, some in (("r3sub", offers), ("SubHD", hd.get("links") or [])))
+        return (first[:1] or more), first[1:] + (more if first else []) + [link("SubHD", one) for one in hd.get("more") or []]
 
     def drop_result(self, ident):
         """What became of one dropped file. done: nothing more happens to it by itself."""
@@ -1850,6 +1858,8 @@ class App:
             compared[title].append(json.loads(results))
             found[title] += any(self.usable(r) or r.get("mostly") for r in compared[title][-1].values())
         choose, missing, hand, asked = [], [], [], self.judge_is() != "ai"
+        sent = self.handed()
+        under_way = {one["title"] for one in sent.values() if one["state"] in UNDER_WAY}
         for row in read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
             title = Title(*row)
             entry = {"id": title.id, "name": self.heading(title), "server": title.server, "busy": title.id in busy, "found": found[title.id],
@@ -1863,14 +1873,14 @@ class App:
                     f"{len(bad)} episodes have a Chinese file with a problem" if bad else
                     "No Chinese" if title.season < 0 else f"{amount(lacking[title.id], 'episode')} without Chinese")
                 choose.append(entry)
-            elif (lacking[title.id] or bad) and title.state != "saving":
+            elif (lacking[title.id] or bad) and (title.state != "saving" or title.id in under_way):
                 doubts = self.doubtful(title.id, compared[title.id], paths[title.id]) if title.state != "skipped" else {}
                 entry.update(undecided=self.undecided(title.id, compared[title.id], paths[title.id]) if doubts else "", searched=bool(title.searched), again=title.again,
                              doubts=[{"name": "" if title.season < 0 else short(path).rsplit(" ", 1)[-1], "why": why} for path, why in doubts.items()],
                              other=self.other_release(title.id) if title.searched and title.state != "skipped" else None,
                              refused=self.refused(title), hd=json.loads(title.hd or "{}") if title.state != "skipped" else {})
                 entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
-                if title.id not in busy and (title.id in put_off or title.state == "none"):  # the user may be able to get one
+                if title.id in under_way or title.id not in busy and (title.id in put_off or title.state == "none"):  # the user may be able to get one
                     hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb})
                 else:
                     missing.append(entry)
@@ -1896,7 +1906,7 @@ class App:
                             for name, info in sorted(self.servers.items())],
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
-                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "agent": self.helper.about() if self.helper else None, "sent": dict(read("SELECT address, at FROM sent")), "options": self.options(),
+                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "agent": self.helper.about() if self.helper else None, "sent": sent, "options": self.options(),
                 "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def wrongs(self):
@@ -2487,20 +2497,56 @@ class App:
 
     # --- the user's agent -----------------------------------------------------------------------
     def hand_over(self, ident, address):
-        """Send one of the links that this title needs a person for to the user's agent."""
+        """Send one of the links that this title needs a person for to the user's agent. Not a second one for the same episode while the first is on its way."""
         if not self.helper or not self.helper.address:
             raise Unusable("no agent is connected. You can add one in Settings")
-        item = next((one for one in self.pending()["items"] if one["id"] == ident), None)
-        link = next((one for one in item["links"] + item["others"] if one["url"] == address), None) if item else None
-        if not link:
-            raise Unusable("that link isn't there any more")
-        title = self.title(ident)
-        try:
-            self.helper.hand_over({"title": self.heading(title), "episodes": "the movie" if title.season < 0 else link["for"] or ", ".join(item["missing"]), "downloadlink": address, "version": self.version_of(ident)})
-        except ValueError as error:
-            raise Unusable(str(error)) from None
-        self.store.write("INSERT OR REPLACE INTO sent VALUES(?, ?, ?)", address, ident, time.time())
+        with self.handing:  # two presses right after each other
+            view = self.overview()
+            entry = next((one for one in view["hand"]["titles"] + view["missing"] if one["id"] == ident and one["state"] != "skipped"), None)
+            link = next((one for some in self.links_of(entry) for one in some if one["url"] == address), None) if entry else None
+            if not link:
+                raise Unusable("that link isn't there any more")
+            if any(one["title"] == ident and one["state"] in UNDER_WAY and (not link["for"] or one["episode"] in ("", link["for"])) for one in view["sent"].values()):
+                raise Unusable(f"{self.helper.name} is already getting one for this")
+            title = self.title(ident)
+            try:
+                self.helper.hand_over({"title": self.heading(title), "episodes": "the movie" if title.season < 0 else link["for"] or ", ".join(self.numbers(ident)), "downloadlink": address, "version": self.version_of(ident)})
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            self.store.write("INSERT OR REPLACE INTO sent VALUES(?, ?, ?, ?)", address, ident, link["for"], time.time())
         self.nudge()
+
+    def handed(self):
+        """{link: how far it is} for what the agent got in the last day. The app can't see what the agent does, only the file that it hands in.
+
+        An agent does one after the other, so the time for a link starts when the one before it is through."""
+        now, free, found = time.time(), 0, {}
+        drops = [(at, folder, json.loads(titles)) for at, folder, titles in self.store.read("SELECT at, folder, titles FROM drops WHERE at > ? AND titles != '[]' ORDER BY id", now - 86400)]
+        for address, ident, episode, at in self.store.read("SELECT address, title, episode, at FROM sent WHERE at > ? ORDER BY at", now - 86400):
+            title, start = self.title(ident), max(at, free)
+            if not title:
+                continue
+            number = int(episode.rsplit("E", 1)[1]) if episode else None
+            files = []
+            for came, folder, titles in drops:
+                if came >= at and ident in titles:
+                    inside = {episode_of(f["name"], title.season) for f in self.unpacked(folder) or []} if episode else set()
+                    if not inside or None in inside or (title.season, number) in inside:
+                        files.append({**self.outcome(ident, folder), "at": came})
+            best = min(files, key=lambda one: ("added", "busy", "look", "problem").index(one["state"])) if files else None
+            busy = next((one for one in files if one["state"] == "busy"), None) if not episode else None  # a season may come in several files
+            free = files[0]["at"] if files else start + PATIENCE
+            if files:
+                best = busy or best
+                state = {"busy": "compare"}.get(best["state"], best["state"])
+                found[address] = {"state": state, "text": best["text"] if state in ("look", "problem") else ""}
+            elif not self.wanted(ident) or episode and episode not in self.numbers(ident):
+                found[address] = {"state": "added", "text": ""}  # it came in another way
+                free = start
+            else:
+                found[address] = {"state": "wait" if now < start + PATIENCE else "late", "text": ""}
+            found[address].update(title=ident, episode=episode, at=at)
+        return found
 
     def use_helper(self, name, address, key, prompt):
         self.helper.use(name, address, key, prompt)
@@ -2662,7 +2708,7 @@ class App:
     def tidy(self):
         """Forget downloads and messages that nobody needs any more. Those of the last day stay, as the user may want another one after all."""
         self.store.write("DELETE FROM given WHERE title NOT IN (SELECT title FROM videos)")
-        self.store.write("DELETE FROM sent WHERE at < ?", time.time() - 90 * 86400)
+        self.store.write("DELETE FROM sent WHERE at < ?", time.time() - 86400)
         old = time.time() - UNUSED
         self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
                          "AND title NOT IN (SELECT id FROM titles WHERE redo OR state = 'saving') AND title NOT IN (SELECT title FROM runs WHERE ended = 0 OR ended > ?)", old)

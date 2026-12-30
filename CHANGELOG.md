@@ -5,15 +5,16 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## 1.4.0, not released yet
 
-- **Library** takes the place of To do and Tools: every title on the left, and for the chosen one its episodes and three steps, with one Start button:
-  trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
+- **Library** takes the place of To do and Tools: what runs now and every title on the left, and for the chosen one its episodes and, under All, three steps with one
+  Start button: trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
 - **For some episodes only**: press the ones you mean, and all three steps are only for those.
-- **To do has five groups**: Subtitle found, Manual download, Wrong sound, Not searched and Errors. Wrong sound is new: titles that start with a dub,
-  with one button that makes the original sound the default everywhere, without removing anything.
-- **Your own agent**: a link for a manual download can be sent to it with one press, with a prompt that you write yourself.
+- **To do has six groups**: Subtitle found, Manual download, Wrong sound, Not searched, Extra tracks and Errors, and each one shows only what it is for.
+  Wrong sound is new: titles that start with a dub, with one button that makes the original sound the default everywhere, without removing anything.
+  Extra tracks isn't counted, because they do no harm.
+- **Your own agent**: a link for a manual download can be sent to it with one press, with a prompt that you write yourself. A bar under the link shows how far it is, and the same episode can't be sent twice.
 - **Overview** counts what is clean instead of what has Chinese, and Last finished has subtitles and timing too, not only trimming.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
-- Extra tracks are kept until you untick them, except where players start with a dub.
+- Under All, extra tracks are kept until you untick them, except where players start with a dub. In the group Extra tracks they are unticked already.
 - An odd answer from Plex or Jellyfin about who is watching no longer keeps videos from being trimmed.
 
 ## 1.3.0 — 2026-12-30

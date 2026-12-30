@@ -10,8 +10,8 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
 - **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
-- **Overview** shows how many movies and episodes are clean, what runs now, what is planned, what was finished last and what is new in your library. Clean means: it has Chinese, the subtitle isn't known to be out of sync, and players don't start with a dub. On the other pages a bar at the bottom shows what the app is working on.
-- **Library** has every title, and for each one the same three steps: trim tracks, find a subtitle, fix the timing. **To do** in it has what needs you, in five groups. See below.
+- **Overview** shows how many movies and episodes are clean, what runs now, what is planned, what was finished last and what is new in your library. Clean means: it has Chinese, the subtitle isn't known to be out of sync, and players don't start with a dub. Library shows what runs now as well, and on the other pages a bar at the bottom does.
+- **Library** has every title, and for each one the same three steps: trim tracks, find a subtitle, fix the timing. **To do** in it has what needs you, in six groups. See below.
 - **History** lists every subtitle that was added or cleaned up, every timing that was fixed and every label that was corrected, and can undo them. You can search it and pick one kind of change. It also lists what was trimmed, which can't be undone.
 - **What you handed in** is kept and tried again when a video is replaced by another version, or when a season arrives that a pack already has. **Uploaded subtitles** in History lists it with its size, and can delete it.
 - **When the breaks for adverts differ**, as they do between web services, it finds each break and moves what comes after it. For that it compares the lines with the voices in the video, in small groups from start to end, and only saves a subtitle by itself if they all match. It does this when the subtitle inside the video leaves a doubt or there is none, because it has to read the sound of the whole video.
@@ -25,7 +25,7 @@ A subtitle that gets replaced is first copied to `backups` in the config folder 
 
 ## Library
 
-Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Tick what you want and press Start. **All** can also list only the titles with extra tracks, or with adverts inside a subtitle, which **Clean up** takes out.
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. All can also list only the titles with adverts inside a subtitle, which **Clean up** takes out.
 
 ### To do
 
@@ -35,6 +35,7 @@ Pick a title on the left. For a season you can press one or more episodes, and e
 | Manual download | Links that only a person may open, best first, and episodes to download again because another release of the season has Chinese inside. Drop the files there as they are |
 | Wrong sound | Players start with a dub. Fix all only makes the original sound the default and removes nothing |
 | Not searched | What was never searched for, if you switched that off in Settings, and built-in subtitles that aren't saved yet |
+| Extra tracks | Titles with sound or subtitles that you don't need, unticked already. They do no harm, so they aren't counted |
 | Errors | What went wrong, with a button to try again |
 
 **Not found** has what neither site has, with the day of the next try, and **Skipped** what you don't want to be asked about. **Drop files for any title** takes several files at once and finds out what each one is for.
@@ -113,7 +114,7 @@ Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told relia
 
 ## Your own agent
 
-Optional. If you have an agent that can be started through a webhook, every link for a manual download gets a button that sends it there. The app only sends the link; what the agent does with it is up to you, and so are the rules of the site. On the Settings page you give it a name, an address, a secret and your own prompt, in which `{title}`, `{episodes}`, `{downloadlink}` and `{version}` are filled in.
+Optional. If you have an agent that can be started through a webhook, every link for a manual download gets a button that sends it there. The app only sends the link; what the agent does with it is up to you, and so are the rules of the site. The app can't see what your agent does, but it shows when a file for that link comes in through `/api/drop`, and whether it fits. The same episode can't be sent twice meanwhile; after 30 minutes without a file you can send it again. On the Settings page you give it a name, an address, a secret and your own prompt, in which `{title}`, `{episodes}`, `{downloadlink}` and `{version}` are filled in.
 
 It gets a `POST` with JSON: `event_type` is `subtitles`, `prompt` is your text, and `title`, `episodes`, `downloadlink` and `version` are there by themselves as well. **Save and test** sends `event_type` `test`, which your agent should ignore. With a secret, `X-Webhook-Signature-V2` has the HMAC-SHA256, in hex, of the number in `X-Webhook-Timestamp`, a dot and the body.
 
