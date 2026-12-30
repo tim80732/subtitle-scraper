@@ -2049,6 +2049,8 @@ class App:
                 entry = {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "videos": len(videos), "touched": touched, "count": count, **dict(zip(("first", "next"), first.most_common(1)[0][0] if first else ("", ""))),
                          "unsure": unsure, "minutes": self.minutes(size, touched), "plan": planned.get(ident)}
                 if ident in more:
+                    chinese, english = self.store.one("SELECT max(zh = 'file'), max(en = 'file') FROM videos WHERE title = ?", ident)
+                    entry["external"] = [name for name, there in (("Chinese (Traditional)", chinese), ("English", english)) if there]  # files next to the videos, which are never touched
                     entry["tracks"] = [{name: value for name, value in one.items() if name != "order"} for one in sorted(names.values(), key=lambda one: one["order"])]
                 found += [entry] if listed_ else []
                 looked += [entry] if asked else []

@@ -40,7 +40,7 @@ For when you saw yourself that a Chinese subtitle is early or late: pick the epi
 
 ### Trim file tracks
 
-Lists all `.mkv` files with sound or subtitles in other languages, and finds any other one by name. What is ticked is kept. The rest goes now or at a time you pick. A planned job waits while someone is watching, if Jellyfin is connected. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on in Settings.
+Lists all `.mkv` files with sound or subtitles in other languages, and finds any other one by name. What is ticked is kept. Subtitles in files next to the video are listed as External and never touched. The rest goes now or at a time you pick. A planned job waits while someone is watching, if Jellyfin is connected. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on in Settings.
 
 - **Sound:** every track in the original language stays, whatever its format, and can't be removed. English stays unless you untick it. Sonarr and Radarr tell the app the original language; for a title they don't know, no sound is suggested.
 - **Subtitles:** English and Traditional Chinese stay. English with sound descriptions goes if there is ordinary English as well, and so do tracks that only have the foreign-language parts. A track without a label stays. The others are hidden until you ask for them, and you can keep any of them.

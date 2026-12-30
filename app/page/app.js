@@ -994,7 +994,7 @@ function drawTrim(title, options, where) {
   };
   const heading = (name, first) => el('div', { className: 'track top' }, el('span', {}, name), first && el('span', {}, 'Keep'));
   // subtitles that are left out unless the user wants them are only listed when asked for
-  const sounds = all.filter(track => track.kind === 'sound'), stay = all.filter(track => track.kind === 'subtitle' && !track.off), others = all.filter(track => track.kind === 'subtitle' && track.off);
+  const beside = title.external || [], sounds = all.filter(track => track.kind === 'sound'), stay = all.filter(track => track.kind === 'subtitle' && !track.off), others = all.filter(track => track.kind === 'subtitle' && track.off);
   const kept = others.filter(track => !off(track)).length, unfold = `others${title.id}`, listed = opened.has(unfold);
   const rest = others.length > 0 && [el('div', { className: 'track rest' }, el('span', {}, kept === others.length ? `${others.length} other${kept === 1 ? '' : 's'} will be kept` : `${kept ? `${others.length - kept} of ${others.length}` : others.length} other${others.length === 1 ? '' : 's'} will be removed`),
     button(listed ? 'Hide' : 'Show', () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, { className: 'plain', key: where + unfold, 'aria-label': `${listed ? 'Hide' : 'Show'} the other subtitles` })), listed && others.map(line)];
@@ -1011,7 +1011,7 @@ function drawTrim(title, options, where) {
         changed && button('Back to suggested', () => set({}), { className: 'plain', key: `suggested${where}${title.id}` }),
         title.first && button(`Only make ${title.next} the default`, does(async () => { await call('api/trim/first', { title: title.id }); return `${title.next} plays first now`; }), { key: `first${where}${title.id}` }),
         button(gone.length ? `Remove ${amount(gone.length, 'track')}` : 'Remove', () => { asking.add(title.id); refresh(true); }, { disabled: !gone.length, key: `remove${where}${title.id}` })));
-  return foldable(where + title.id, { ...title, about: title.version }, status, () => title.tracks && [el('div', { className: 'halves' }, sounds.length > 0 && el('div', {}, heading('Sound', true), sounds.map(line)), stay.length + others.length > 0 && el('div', {}, heading('Subtitles', !sounds.length || wide.matches), stay.map(line), rest)), foot()]);
+  return foldable(where + title.id, { ...title, about: title.version }, status, () => title.tracks && [el('div', { className: 'halves' }, sounds.length > 0 && el('div', {}, heading('Sound', true), sounds.map(line)), beside.length + stay.length + others.length > 0 && el('div', {}, heading('Subtitles', stay.length + others.length > 0 && (!sounds.length || wide.matches || beside.length > 0)), beside.map(name => el('div', { className: 'track', title: 'A file next to the video. Trimming never touches it' }, el('span', {}, name), tag('External'))), stay.map(line), rest)), foot()]);
 }
 
 // --- history ----------------------------------------------------------------------------------
