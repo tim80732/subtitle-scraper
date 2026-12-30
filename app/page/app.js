@@ -835,10 +835,9 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
   if (single) return [el('a', { className: 'button back', href: shelfLink(tab), key: 'back' }, `← ${(GROUPS.concat(TABS).find(([key]) => key === tab))[1]}`), right];
   const none = narrowed ? 'No title like that.' : { all: 'Nothing in your library yet.', lost: 'Nothing here.', skipped: 'Nothing here. Titles you skip are not searched or counted any more.' }[tab] || 'Nothing to do here.';
   const files = drawFiles(state, found);
-  return [heads2, groups, el('div', { className: 'shelf' }, el('section', {}, el('h3', { className: 'first' }, 'Progress'), nowBox, tab === 'extra' && drawPlanned(state.trims), el('div', { className: 'seekers' }, hold(shelfSearch.box),
+  return [heads2, groups, el('div', { className: 'shelf' }, el('section', {}, el('h3', { className: 'first' }, 'Progress'), nowBox, tab === 'extra' && drawPlanned(state.trims), el('div', { className: 'head' }, el('h3', {}, amount(list.length, 'title')), forAll(tab, state, found, list)), el('div', { className: 'seekers' }, hold(shelfSearch.box),
     tab === 'all' && el('select', { className: 'clock', key: 'extra', 'aria-label': 'Which titles', onchange: event => { shownTitles = event.target.value; event.target.blur(); refresh(true); } }, Object.entries(SHOWN).map(([value, [text]]) => el('option', { value, selected: value === shownTitles }, text)))),
-  el('div', { className: 'titlebox' }, el('div', { className: 'pairs' }, sub(amount(list.length, 'title')), forAll(tab, state, found, list)),
-  el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
+  el('div', { className: 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
     for (const other of event.currentTarget.parentNode.children) other.removeAttribute('aria-current');
     event.currentTarget.setAttribute('aria-current', 'true');
   } }, el('div', {}, one.name, sub(one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
