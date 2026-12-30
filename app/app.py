@@ -2080,7 +2080,7 @@ class App:
         return found
 
     def finished(self):
-        """What was trimmed, the newest first: one entry for a title and a day."""
+        """The last five that were trimmed, the newest first: one entry for a title and a day. The history has them all."""
         found = {}
         for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE text LIKE 'Trimmed · %' ORDER BY id DESC"):
             count, added = re.fullmatch(r"Trimmed · (?:(\d+) tracks? removed: .*?)?(?:(?:; )?added: (.*))?", text).groups()
@@ -2088,10 +2088,10 @@ class App:
             one["names"].add(name)
             one["counts"].add(int(count or 0))
             one["added"] += [language for language in (added or "").split(", ") if language and language not in one["added"]]
-        for one in list(found.values())[:40]:
+        for one in list(found.values())[:5]:
             title, names, counts = self.title(one["title"]) if one["title"] else None, one.pop("names"), one.pop("counts")
             one.update(name=self.heading(title) if title and len(names) > 1 else min(names), videos=len(names), count=max(counts), same=len(counts) == 1)
-        return list(found.values())[:40]
+        return list(found.values())[:5]
 
     def size_of(self, paths):
         stamps = [self.store.one("SELECT stamp FROM videos WHERE path = ?", path) for path in paths]

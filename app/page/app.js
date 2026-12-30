@@ -484,10 +484,10 @@ function drawPlanned(trims) {
 }
 
 function drawFinished(finished) {
-  const few = 5, all = opened.has('allfinished'), time = at => (day(at) === 'Today' ? new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : day(at));
+  const time = at => (day(at) === 'Today' ? new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : day(at));
   const about = one => [one.videos > 1 && amount(one.videos, 'episode'), one.count > 0 && `${one.same ? '' : 'up to '}${amount(one.count, 'track')} removed${one.videos > 1 ? ' from each' : ''}`, one.added.length > 0 && `${one.added.join(' and ')} added`].filter(Boolean).join(', ');
-  return finished.length > 0 && [el('h3', {}, 'Finished'), el('div', { className: 'rows' }, (all ? finished : finished.slice(0, few)).map(one => el('div', { className: 'pair' }, el('div', { className: 'grow' }, one.name, sub(large(about(one)))), el('time', {}, time(one.at)))),
-    finished.length > few && el('div', { className: 'line' }, button(all ? 'Show fewer' : 'Show older', () => { if (!opened.delete('allfinished')) opened.add('allfinished'); refresh(true); }, { className: 'plain', key: 'allfinished' })))];
+  return finished.length > 0 && [el('h3', {}, 'Last finished'), el('div', { className: 'rows' }, finished.map(one => el('div', { className: 'pair' }, el('div', { className: 'grow' }, one.name, sub(large(about(one)))), el('time', {}, time(one.at)))),
+    el('div', { className: 'pair' }, el('a', { href: '#/history', key: 'morefinished' }, 'Show more in History')))];
 }
 
 function moveTrims(trims) {  // only the percentage changed, so everything else stays as it is
