@@ -5,8 +5,13 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## Not released yet
 
-- **Trimming**, a new page: leave out sound and subtitles in languages you don't need. You see every track and choose what goes, now or at a time you
-  pick. The new file is compared with the original before it takes its place. New videos can be trimmed right after the import (off at first).
+- **Tools**, a new page with two tools.
+  - **Fix sub timing** checks subtitles that are there already. Search a title and press an episode, or check the whole library: the app compares the
+    subtitle with the one inside the video and, if that leaves a doubt, with the voices. What is off gets a Fix button, for Chinese and English
+    together, and can be undone.
+  - **Trim file tracks** leaves out sound and subtitles in languages you don't need, now or at a time you pick. English and Traditional Chinese stay,
+    and you can keep any other track. The new file is compared with the original before it takes its place. New videos can be trimmed right after
+    the import (a setting, off at first).
   Every sound track in the original language stays, whatever its format. Sonarr and, new, Radarr tell the app which language that is.
 - **When a video is replaced**, the files you handed in for that title are tried again by themselves.
 - **Breaks for adverts that differ** are found and corrected. Many web services leave a second or more at each break of a series, so a subtitle

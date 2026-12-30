@@ -131,7 +131,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
         if path == "/api/trimming":
-            return app.trimming({int(ident) for ident in query.get("open", "").split(",") if ident})
+            return app.trimming({int(ident) for ident in query.get("open", "").split(",") if ident}, query.get("q", "")[:100])
+        if path == "/api/timing":
+            return app.timing(query.get("q", "")[:100])
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
         name = "index.html" if path == "/" else path[1:]
@@ -213,6 +215,14 @@ class Handler(BaseHTTPRequestHandler):
             app.cancel_trim(int(given["title"]))
         elif path == "/api/trim/first":
             return {"videos": app.play_first(int(given["title"]))}
+        elif path == "/api/timing/check":
+            return {"videos": app.check_timing(int(given["title"]) if given.get("title") else None, str(given["path"]) if given.get("path") else None)}
+        elif path == "/api/timing/stop":
+            app.stop_check()
+        elif path == "/api/timing/fix":
+            app.fix_timing(HERE, str(given["path"]))
+        elif path == "/api/timing/undo":
+            app.undo_timing(HERE, str(given["path"]))
         elif path == "/api/solver":
             try:
                 app.use_solver(str(given["address"]))

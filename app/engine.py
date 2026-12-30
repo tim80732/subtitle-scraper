@@ -27,9 +27,9 @@ from mkv import Mkv, NotIndexed
 from reference import excerpt, from_file, from_sound, glimpses, heard, lines_by_index, list_tracks, moved, pictures, probe, reference, side_by_side, subtitles, trusted
 from store import Store
 from subs import decode, marked, parse, rewrite, write_srt
-from timing import trouble
+from timing import compare, correction, trouble
 from tracks import PICTURE, TEXT, classify, pick, script_of
-from voices import Change
+from voices import FEWEST, OUT, Change, fit
 
 FOLDERS = ("movies", "tv")
 VIDEO, SUBTITLE = (".mkv", ".mp4", ".m4v"), (".srt", ".ass", ".ssa", ".sup")
@@ -44,6 +44,7 @@ LONGEST = 3 * 3600  # seconds that reading one video may take
 SCAN_AT = "05:20"
 QUIET = 120             # seconds that a video must have been left alone before its label is changed, because it may still be copied
 TORRENTS = 1800         # seconds between looks whether a torrent still uses a video
+SLIGHT = 0.4            # seconds that a subtitle may be off before the page mentions it at all
 TURNS, PICTURES = 3, 8  # how often the AI gets other lines of a track when it isn't sure, and how many each time
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(path TEXT PRIMARY KEY, stamp TEXT, tracks TEXT, known TEXT, tried TEXT, pair TEXT, problem TEXT);
@@ -73,6 +74,11 @@ class Later(Exception):
     def __init__(self, seconds):
         super().__init__("waiting")
         self.seconds = seconds
+
+
+def timed(raw, kind):
+    """The lines of a subtitle that are on screen for some time."""
+    return [line for line in parse(raw, kind) if line[1] > line[0]]
 
 
 class Engine:
@@ -137,7 +143,7 @@ class Engine:
         if kind == "reference":  # only the latest question is still waited for
             for ident in waiting:
                 self.store.write("DELETE FROM jobs WHERE id = ?", ident)
-        elif kind in ("save", "scan", "identify", "relabel", "trim", "trimnew") and waiting:
+        elif kind in ("save", "scan", "identify", "relabel", "trim", "trimnew", "check") and waiting:
             return
         self.store.write("INSERT INTO jobs(kind, path, body) VALUES(?, ?, ?)", kind, path, json.dumps(command))
 
@@ -396,7 +402,7 @@ class Engine:
                         raw, kind = write_srt(parse(raw, kind)), "srt"
                     change = self.change_of(relative, stamp) if language == "en" else None
                     if change:
-                        raw = write_srt([(a * change[0] + change[1], b * change[0] + change[1], words) for a, b, words in parse(raw, kind)])
+                        raw = rewrite(raw, kind, Change(change))
                     self.place(relative, label, kind, raw)
                     saved.append(language)
         with self.row:
@@ -493,7 +499,7 @@ class Engine:
         row = self.store.one("SELECT name, sha256, away, source FROM placed WHERE id = ? AND path = ? AND state = 'done'", body["placed"], relative)
         if not row:
             raise Trouble("that can't be undone any more")
-        (name, digest, (away, old)), folder = (row[0], row[1], json.loads(row[2])), os.path.dirname(self.full(relative))
+        (name, digest, (away, old, *more)), folder = (row[0], row[1], json.loads(row[2])), os.path.dirname(self.full(relative))
         target = os.path.join(folder, name)
         if not os.path.exists(target):
             raise Trouble("that subtitle isn't there any more")
@@ -508,8 +514,115 @@ class Engine:
             if os.path.exists(os.path.join(away, one)) and not os.path.exists(os.path.join(folder, one)):
                 shutil.copyfile(os.path.join(away, one), os.path.join(folder, one))
                 os.chmod(os.path.join(folder, one), 0o666)
+        for name, digest, away, old in more:  # the English that was corrected together with it
+            target = os.path.join(folder, name)
+            with contextlib.suppress(OSError):
+                with open(target, "rb") as f:
+                    same = hashlib.sha256(f.read()).hexdigest() == digest
+                if same and os.path.exists(os.path.join(away, old)):
+                    os.unlink(target)
+                    shutil.copyfile(os.path.join(away, old), os.path.join(folder, old))
+                    os.chmod(os.path.join(folder, old), 0o666)
         self.store.write("UPDATE placed SET state = 'undone' WHERE id = ?", body["placed"])
-        return {"video": self.update(relative), "cleaned": row[3].startswith("cleaned up")}
+        return {"video": self.update(relative), "cleaned": row[3].startswith(("cleaned up", "timing fixed")), "placed": body["placed"]}
+
+    # --- the timing of a subtitle that is there already -----------------------------------------
+    def check(self, relative, body):
+        """Whether the Chinese file next to a video goes with what is said. Changes nothing.
+
+        The subtitle inside the video comes first, if it is in step with the voices itself. If that leaves a doubt, the whole video is listened to.
+        known: the file as it was at the last check, which doesn't have to be done again then."""
+        full = self.full(relative)
+        row, beside = self.update(relative), self.beside(relative)
+        folder, (tracks, _) = os.path.dirname(full), self.tracks_of(relative)
+        if not beside["zh"]:
+            raise Trouble("there is no Chinese file next to the video")
+        self.stage_is("read")
+        raw, kind, digest = self.file_of(folder, beside["zh"][0])
+        if body.get("known") == digest:
+            return {"same": True}
+        lines = timed(raw, kind)
+        if len(lines) < FEWEST:
+            raise Trouble("it has too few lines to tell")
+        change = self.change_of(relative, row["stamp"])
+        own = beside["en"] and any(t["codec"] in TEXT and not t["forced"] and classify(t["language"], t["title"]) == "en" for t in tracks)
+        inside, found, english = reference(full, None, os.path.join(folder, beside["en"][0]) if own and not change else None), None, None
+        if inside:
+            self.stage_is("compare")
+            inside = moved(inside, change) if change else inside
+            if change or self.trust(relative, row["stamp"], inside, full, self.staged("compare", 3)) is not False:
+                result = compare(inside, lines, False)
+                if result["verdict"] == "fits" and not result.get("uneven"):
+                    found = {"speed": result["speed"], "shift": result["shift"], "jumps": []}
+        if not found:
+            self.stage_is("listen")
+            try:
+                sound = from_sound(full, self.staged("listen"))
+            except Trouble:
+                raise
+            except RuntimeError as error:
+                raise Trouble(str(error)) from None
+            found = fit(sound, lines)
+            if beside["en"]:
+                name = beside["en"][0]
+                with contextlib.suppress(ValueError, IndexError):
+                    words, form, mark = self.file_of(folder, name)
+                    wrong = correction(sound, timed(words, form))
+                    english = wrong and {"file": mark, "change": wrong}
+        if not found:
+            return {"state": "unsure", "file": digest}
+        end, found = lines[-1][1], {name: found[name] for name in ("speed", "shift", "jumps")}
+        off, steady = Change(found).largest(end), not found["jumps"] and abs(found["speed"] - 1) * end < 0.3
+        return {"state": "off" if off > OUT else "slight" if off >= SLIGHT else "ok", "off": round(off, 2), "way": "off" if not steady else "early" if found["shift"] > 0 else "late",
+                "change": found, "english": english, "file": digest}
+
+    @staticmethod
+    def file_of(folder, name):
+        """(content, type, what tells it from any other file) of a subtitle next to a video."""
+        with open(os.path.join(folder, name), "rb") as f:
+            raw = f.read(200_000_000)
+        return raw, name.rsplit(".", 1)[1].lower(), hashlib.sha256(raw).hexdigest()
+
+    def staged(self, stage, pieces=1):
+        """run() for work that the page shows as this stage. A video that can't be read still counts as broken."""
+        turn = iter(range(100))
+
+        def run(arguments):
+            part = min(next(turn), pieces - 1)
+            try:
+                return self.run(arguments, "ffmpeg", 0, stage, (100 * part // pieces, 100 * (part + 1) // pieces))
+            except Trouble as error:
+                if str(error) == "stopped" or isinstance(error, Broken):
+                    raise
+                raise Broken(str(error)) from None
+        return run
+
+    def retime(self, relative, body):
+        """Give the Chinese file the times that check() found, and the English one if that was off as well. Both old files are kept, so it can be undone."""
+        folder, beside = os.path.dirname(self.full(relative)), self.beside(relative)
+        if not beside["zh"]:
+            raise Trouble("there is no Chinese file next to the video any more")
+        old, more = beside["zh"][0], []
+        raw, kind, digest = self.file_of(folder, old)
+        if digest != body["file"]:
+            raise Trouble("the subtitle was changed after the check, so check it again")
+        form, new = "sup" if kind == "sup" else "srt", rewrite(raw, kind, Change(body["change"]))
+        if not parse(new, form):
+            raise Trouble("nothing would be left of this subtitle")
+        name, away = self.place(relative, "zh-TW", form, new, [old])
+        english = body.get("english")
+        if english and beside["en"]:
+            other = beside["en"][0]
+            words, form, mark = self.file_of(folder, other)
+            if mark == english["file"]:
+                with contextlib.suppress(Trouble, ValueError):  # the Chinese is what counts
+                    fixed = rewrite(words, form, Change(english["change"]))
+                    put, kept = self.place(relative, "en", "sup" if form == "sup" else "srt", fixed, [other])
+                    more.append([put, hashlib.sha256(fixed).hexdigest(), kept, other])
+        mark = hashlib.sha256(new).hexdigest()
+        ident = self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, mark,
+                                 json.dumps([away, [old], *more]), "timing fixed: " + body["words"] + (", English as well" if more else ""), time.time())
+        return {"video": self.update(relative), "placed": ident, "file": mark}
 
     def reference(self, relative, body):
         full, row, beside = self.full(relative), self.update(relative), self.beside(relative)
@@ -527,7 +640,7 @@ class Engine:
             known, (found, change) = change, heard(found, full, self.run)
             self.store.write("INSERT OR REPLACE INTO steps VALUES(?, ?, ?)", relative, row["stamp"], json.dumps(change))
             if change and own and not known:
-                self.correct_english(relative, beside["en"][0], change)
+                self.correct_english(relative, beside["en"][0], found)
         elif found["kind"] == "lines" and change:
             found = moved(found, change) if found["words"] else from_sound(full, self.run) if not quick else found
         found.update(checked=not quick, trusted=bool(change) or steady is not False)
@@ -538,12 +651,12 @@ class Engine:
                 found["current"] = {"name": beside["zh"][0], "data": base64.b64encode(raw).decode()}
         return {"reference": found, "stamp": row["stamp"]}
 
-    def trust(self, relative, stamp, found, full):
+    def trust(self, relative, stamp, found, full, run=None):
         """Whether the subtitle inside a video is in step with what is said. None: it can't be told. Only looked at once."""
         row = self.store.one("SELECT state FROM trust WHERE path = ? AND stamp = ?", relative, stamp)
         if not row:
             try:
-                state = json.dumps(trusted(found, full, self.run))
+                state = json.dumps(trusted(found, full, run or self.run))
             except (Broken, RuntimeError):
                 state = "null"
             row = (state,)
@@ -555,11 +668,12 @@ class Engine:
         row = self.store.one("SELECT change FROM steps WHERE path = ? AND stamp = ?", relative, stamp)
         return json.loads(row[0]) if row else None
 
-    def correct_english(self, relative, name, change):
-        """The English file next to a video was saved from it, so it is out of step in the same way. The old one is kept in the backups."""
+    def correct_english(self, relative, name, sound):
+        """The English file next to a video was saved from it, so it is out of step in the same way, unless it was corrected before. The old one is kept in the backups."""
         with open(os.path.join(os.path.dirname(self.full(relative)), name), "rb") as f:
             raw, kind = f.read(20_000_000), name.rsplit(".", 1)[1].lower()
-        if kind in ("srt", "ass", "ssa"):
+        change = kind in ("srt", "ass", "ssa") and correction(sound, timed(raw, kind))
+        if change:
             self.place(relative, "en", "srt", rewrite(raw, kind, Change(change)), [name])
             self.tell(kind="state", path=relative, ok=True, video=self.update(relative))
 
@@ -716,14 +830,14 @@ class Engine:
                             return {"gone": len(gone), "words": trim.words(tracks, gone), "was": stamp, "video": self.update(relative)}
             time.sleep(2)
 
-    def stop(self, path):
-        """Don't trim this video any more. A copy that is being written is thrown away, and the video stays as it was."""
-        self.store.write("DELETE FROM jobs WHERE kind = 'trim' AND path = ? AND id != ?", path, self.now.get("slow", {}).get("job", 0))
-        if self.now.get("slow", {}).get("kind") == "trim":
+    def stop(self, path, kind="trim"):
+        """Don't trim or check this video any more. A copy that is being written is thrown away, and the video stays as it was."""
+        self.store.write("DELETE FROM jobs WHERE kind = ? AND path = ? AND id != ?", kind, path, self.now.get("slow", {}).get("job", 0))
+        if self.now.get("slow", {}).get("kind") == kind:
             self.halt = path
 
     def stage_is(self, stage):
-        """For the page: copy, check or replace."""
+        """For the page: copy, check or replace, or read, compare or listen."""
         if "slow" in self.now:
             self.now["slow"].update(stage=stage, percent=0)
         if self.halt == self.now.get("slow", {}).get("path"):
@@ -968,9 +1082,9 @@ class Engine:
     # --- doing the work -------------------------------------------------------------------------
     WORK = {"scan": {"scan": "looking for new videos"},
             "quick": {"first": "changing which sound plays first", "add": "saving the Chinese subtitle", "look": "reading a few subtitle pictures",
-                      "peek": "reading a few subtitle pictures", "label": "updating", "clean": "cleaning up a subtitle", "remove": "taking a subtitle back", "undo": "putting the old label back", "forget": "stopping"},
+                      "peek": "reading a few subtitle pictures", "label": "updating", "clean": "cleaning up a subtitle", "retime": "correcting the timing of a subtitle", "remove": "taking a subtitle back", "undo": "putting the old label back", "forget": "stopping"},
             "labels": {"identify": "finding out which Chinese it has", "relabel": "correcting a label"},
-            "slow": {"trimnew": "leaving out tracks", "trim": "leaving out tracks", "save": "saving built-in subtitles", "reference": "finding out when people talk"}}
+            "slow": {"check": "checking the timing of a subtitle", "trimnew": "leaving out tracks", "trim": "leaving out tracks", "save": "saving built-in subtitles", "reference": "finding out when people talk"}}
 
     def run(self, arguments, program="ffmpeg", size=0, stage="", share=(0, 100)):
         """Run ffmpeg or mkvmerge at low priority and return what it prints. The percentage is how much of the video was read.
@@ -1020,7 +1134,7 @@ class Engine:
             if which not in ("slow", "labels") or not (self.paused or self.stopped):
                 put_off = [str(ident) for ident, until in list(self.later.items()) if until > time.time()]
                 job = self.store.one(f"SELECT id, kind, path, body FROM jobs WHERE kind IN ({','.join('?' * len(kinds))}) "
-                                     f"AND id NOT IN ({','.join(put_off)}) ORDER BY kind = 'trim', kind = 'reference', id LIMIT 1", *kinds)  # between two videos of a long job, subtitles come first
+                                     f"AND id NOT IN ({','.join(put_off)}) ORDER BY kind IN ('trim', 'check'), kind = 'reference', id LIMIT 1", *kinds)  # between two videos of a long job, subtitles come first
             if job:
                 self.do(which, *job)
             else:

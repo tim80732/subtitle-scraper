@@ -11,8 +11,8 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
 - **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
 - **Overview** shows how many movies and episodes have Chinese, and what is new in your library. A bar at the bottom of every page shows what the app is working on and how far it is: search, download, timing, AI check. Search your library on Overview to look for a subtitle for any title, also one that has Chinese already: that stays until you choose another. **Clean up** takes adverts and marks out of a file you have; type "clean" to find those. **To do** has what only you can decide, and episodes to download again because another release of the same season has Chinese inside. Its filters show what neither site has, and what you skipped.
-- **Trimming** leaves out sound and subtitles that you don't need. See below.
-- **History** lists every subtitle that was added or cleaned up and every label that was corrected, and can undo them. It also lists what was trimmed, which can't be undone.
+- **Tools** checks and fixes the timing of subtitles you already have, and leaves out sound and subtitles that you don't need. See below.
+- **History** lists every subtitle that was added or cleaned up, every timing that was fixed and every label that was corrected, and can undo them. It also lists what was trimmed, which can't be undone.
 - **When a video is replaced** by another version, the files you handed in for that title are tried again before anything is searched for.
 - **When the breaks for adverts differ**, as they do between web services, it finds each break and moves what comes after it. For that it compares the lines with the voices in the video, in small groups from start to end, and only saves a subtitle by itself if they all match. It does this when the subtitle inside the video leaves a doubt or there is none, because it has to read the sound of the whole video.
 - **The English inside a video is checked first**, by listening to three short pieces, because a good download would be moved to fit it even if it is late itself. If it is out of step with the voices, they take its place, and the English file is corrected.
@@ -23,12 +23,23 @@ Text subtitles are always saved as SRT, because many players can't draw ASS. Adv
 
 A subtitle that gets replaced is first copied to `backups` in the config folder.
 
-## Trimming
+## Tools
 
-Opens a list of all `.mkv` files with sound or subtitles in other languages. For each title you see every track and choose what goes, now or at a time you pick. A planned job waits while someone is watching, if Jellyfin is connected. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on.
+### Fix sub timing
 
-- **Sound:** every track in the original language stays, whatever its format, and can't be removed. English stays unless you tick it. Sonarr and Radarr tell the app the original language; for a title they don't know, no sound is suggested.
-- **Subtitles:** English and Traditional Chinese stay. English with sound descriptions goes if there is ordinary English as well, and so do tracks that only have the foreign-language parts. A track without a label stays.
+Search a title and press an episode, or check a season or the whole library. Nothing is changed by a check.
+
+- **How:** the subtitle inside the video comes first, if it is in step with the voices itself. If there is none, or it leaves a doubt, the app listens to the whole video. An episode takes up to a minute, a large 4K film several.
+- **Fix** moves the Chinese file to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too. The old files are kept, so it can be undone there or in History.
+- Less than 0.4 s is in sync. Up to 0.75 s is hard to notice: it can be fixed, but isn't listed for the whole library.
+- Checking the whole library once more only looks at files that changed.
+
+### Trim file tracks
+
+Lists all `.mkv` files with sound or subtitles in other languages, and finds any other one by name. What is ticked is kept. The rest goes now or at a time you pick. A planned job waits while someone is watching, if Jellyfin is connected. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on in Settings.
+
+- **Sound:** every track in the original language stays, whatever its format, and can't be removed. English stays unless you untick it. Sonarr and Radarr tell the app the original language; for a title they don't know, no sound is suggested.
+- **Subtitles:** English and Traditional Chinese stay. English with sound descriptions goes if there is ordinary English as well, and so do tracks that only have the foreign-language parts. A track without a label stays. The others are hidden until you ask for them, and you can keep any of them.
 - **How:** the app writes a new file next to the old one, compares the picture and every track that stays with the original, and only then replaces it. If anything differs, or there isn't room for a second copy, the original stays as it was. **What was removed can't be brought back.** A torrent that still uses the video keeps its own file.
 
 ## Install
