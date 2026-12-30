@@ -521,8 +521,9 @@ async function dropAll(files) {
 }
 
 function dropBox(text, more, send, many) {
-  const box = el('label', { className: 'drop' }, text, sub(more),
+  const box = el('label', { className: 'drop', title: 'zip, rar, 7z, srt, ass or sup' }, el('span', { className: 'up' }, text), more && sub(more),
     el('input', { type: 'file', multiple: Boolean(many), accept: '.srt,.ass,.ssa,.sup,.zip,.rar,.7z', key: 'file', onchange: event => send([...event.target.files]) }));
+  box.firstChild.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3.5M6.2 7 10 3.2 13.8 7M3.5 12.5v3a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-3"/></svg>');
   box.ondragover = event => { event.preventDefault(); box.classList.add('over'); };
   box.ondragleave = () => box.classList.remove('over');
   box.ondrop = event => { event.preventDefault(); box.classList.remove('over'); send([...event.dataTransfer.files]); };
@@ -830,7 +831,7 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
     for (const other of event.currentTarget.parentNode.children) other.removeAttribute('aria-current');
     event.currentTarget.setAttribute('aria-current', 'true');
   } }, el('div', {}, one.name, sub(one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
-  el('div', { className: 'anyfile' }, dropBox('Drop subtitles here, or click to choose', 'For any title. The app finds out which one each file is for. zip, rar, 7z, srt, ass or sup', dropAll, true)), files), wide.matches && right)];
+  el('div', { className: 'anyfile' }, dropBox('Drop files for any title', '', dropAll, true)), files), wide.matches && right)];
 }
 
 // One button for the whole list, where that makes sense
@@ -876,12 +877,12 @@ const sendFor = id => async ([file]) => {
   } catch (error) { say(error instanceof TypeError ? "The app doesn't answer" : error.message); }
   refresh(true);
 };
-const dropFor = (title, text) => dropBox(`${text} for this ${title.film ? 'movie' : 'season'} here, or click to choose`, 'zip, rar, 7z, srt, ass or sup', title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
+const dropFor = (title, text) => dropBox(`${text}, or click to choose`, '', title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
 
 function drawReview(title, entry, data, found) {
   const labels = data.labels.filter(one => one.title === title.id), refused = found.refused.includes(entry), waits = found.choose.includes(entry) || found.unsure.includes(entry), doubts = (entry && entry.doubts) || [];
   const why = refused ? [entry.note || 'Downloads were checked, and nothing fits'] : waits && (title.film ? [large((doubts[0] || entry).why || '')] : doubts.length ? [`${amount(doubts.length, 'episode')}: ${doubts.slice(0, 4).map(one => one.name).join(', ')}${doubts.length > 4 ? ` and ${doubts.length - 4} more` : ''}`] : [entry.why]);
-  return [(refused || waits) && card2(refused ? 'Nothing fits' : title.redo ? 'Another subtitle' : 'Subtitle found', why, button('Review', () => { location.hash = titleLink(title.id); }, { className: 'main', key: 'review' + title.id }), el('div', { className: 'gap2' }, dropFor(title, 'Drop another subtitle'))),
+  return [(refused || waits) && card2(refused ? 'Nothing fits' : title.redo ? 'Another subtitle' : 'Subtitle found', why, button('Review', () => { location.hash = titleLink(title.id); }, { className: 'main', key: 'review' + title.id }), el('div', { className: 'gap2' }, dropFor(title, 'Drop another subtitle here'))),
     labels.length > 0 && el('div', { className: 'rows asks' }, labelRows(labels))];
 }
 
@@ -898,7 +899,7 @@ function drawLinks(title, entry, data, found) {
   return el('div', { className: 'card asks' },
     get && [el('div', {}, 'Manual download', sub(about)), until > 0 && r3.length > 0 && el('div', { className: 'line shut' }, el('div', { className: 'grow' }, sub(why, `Tries again by itself at ${when(until, true)}`)), tryNow()),
       el('div', { className: 'links' }, first.map(line), more.length > 0 && (opened.has(key) ? more.map(line) : null), more.length > 0 && el('div', { className: 'link' }, button(opened.has(key) ? 'Show fewer' : amount(more.length, 'other link'), () => { if (!opened.delete(key)) opened.add(key); refresh(true); }, { className: 'plain', key }))),
-      dropFor(title, title.film ? 'Drop the subtitle' : 'Drop the subtitles')],
+      dropFor(title, title.film ? 'Drop the file here' : 'Drop the files here')],
     other && el('div', { className: get ? 'line also2' : 'line' }, el('div', { className: 'grow', title: 'Other episodes of this season have Traditional Chinese inside the video. Search for these episodes in Sonarr (Interactive Search) and take the release named here. The app saves the Chinese after the import' }, get ? 'Or replace the video' : 'Replace the video',
       el('div', { className: 'sub' }, `You have ${other.now.map(group).join(' and ')}. With Chinese inside: `, other.good.flatMap((made, n) => [n > 0 && ' or ', el('b', {}, made.group)]), entry.episodes && ` · for ${entry.episodes}`)),
     other.link && site('Open in Sonarr', other.link, { className: 'button', key: 'sonarr' + title.id })));
@@ -907,7 +908,7 @@ function drawLinks(title, entry, data, found) {
 function drawNothing(title, entry, found) {
   const lost = found.lost.includes(entry), skipped = found.skipped.includes(entry);
   return (lost || skipped) && card2(lost ? 'Nothing found' : 'Skipped', [lost ? entry.note : 'It is not searched or counted. Tick Find subtitle to take it back', lost && entry.again > 0 && `Next try ${when(entry.again)}`],
-    el('div', { className: 'bt' }, search('SubHD', { ...entry, ...title }, { className: 'button' }), search('Zimuku', { ...entry, ...title }, { className: 'button' })), el('div', { className: 'gap2' }, dropFor(title, title.film ? 'Drop a subtitle' : 'Drop subtitles')));
+    el('div', { className: 'bt' }, search('SubHD', { ...entry, ...title }, { className: 'button' }), search('Zimuku', { ...entry, ...title }, { className: 'button' })), el('div', { className: 'gap2' }, dropFor(title, 'Drop a subtitle here')));
 }
 
 const drawUnsaved = () => card2('Built-in subtitle not saved yet', ['New imports are done by themselves'], button('Save', does(async () => { await call('api/save', {}); return 'Saving what is built in next to the videos'; }), { className: 'main', key: 'save' }));
@@ -934,7 +935,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
     el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: 'sub' + (first ? ' am' : '') }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && chevron());
   // 2. subtitle
   const missing = part.filter(one => !one.chinese).length, findWords = busy ? 'Searching' : !missing ? 'Has Chinese' : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
-  const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, title.film ? 'Drop a subtitle' : 'Drop subtitles'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
+  const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
   // 3. timing
   const states = files.map(one => one.timing.state), count = (...names) => states.filter(state => names.includes(state)).length, off = count('off'), good = count('ok', 'slight', 'fixed');
   const timeWords = !files.length ? (missing ? 'Done with the search' : 'The Chinese is inside the video') : count('now', 'waiting') ? 'Checking' : off ? (files.length > 1 ? `${off} out of sync` : `Out of sync, ${files[0].timing.words}`) : files.length === 1 && files[0].timing.words && states[0] !== 'slight' ? files[0].timing.words : good === files.length ? 'In sync' : good ? `${good} of ${files.length} checked` : 'Not checked yet';
