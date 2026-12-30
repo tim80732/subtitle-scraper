@@ -17,6 +17,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   - **Set sub delay** shows a subtitle earlier or later by the seconds you say.
 - **Uploaded subtitles**, a new tab in History: what you handed in, by title, with its size and a button to delete it. These files are tried again by
   themselves when a video is replaced, and when a season arrives that a pack already has.
+- **Plex** can be connected, like Jellyfin: new subtitles and trimmed videos show up there right away. A video that someone is watching in either
+  isn't replaced, and planned trimming waits. A trimmed video gets a new date, so that other apps read it again as well.
 - **History** has a search and a filter for the kind of change.
 - **Less is kept**: what the app downloaded itself is deleted a day after it was needed, and a subtitle that was replaced after 30 days.
 - **Breaks for adverts that differ** are found and corrected. Many web services leave a second or more at each break of a series, so a subtitle

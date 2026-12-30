@@ -96,7 +96,7 @@ class Engine:
         self.fix_labels = self.store.setting("fix_labels", False)
         self.paused, self.stopped, self.failures = self.store.setting("paused", False), "", 0
         self.trim_new, self.origins = self.store.setting("trim_new", False), self.store.setting("origins", {})
-        self.now, self.scripts, self.halt = {}, {}, ""
+        self.now, self.scripts, self.halt, self.played = {}, {}, "", lambda path: False  # played: whether someone is watching a video
         left = self.store.setting("part", "")  # a copy that wasn't finished before a restart
         if left.endswith(".part") and os.path.realpath(left).startswith(self.media + os.sep) and os.path.isfile(left):
             os.unlink(left)
@@ -817,7 +817,6 @@ class Engine:
             if not old or old != copy:
                 raise Trouble("the new file isn't the same as the original, so nothing was changed")
             os.chmod(part, before.st_mode & 0o777)
-            os.utime(part, ns=(before.st_atime_ns, before.st_mtime_ns))  # it isn't a new video
             self.stage_is("replace")
             return {**self.swap(relative, full, part, before, stamp, tracks, gone), "added": [one["name"] for one in new]}
         except OSError as error:
@@ -828,8 +827,17 @@ class Engine:
             self.store.set("part", "")
 
     def swap(self, relative, full, part, before, stamp, tracks, gone):
-        """Put the finished copy in the place of the original, and remember it as the same video."""
+        """Put the finished copy in the place of the original, and remember it as the same video. It has a new date, so that Plex and others read it again."""
+        until = time.monotonic() + LONGEST
         while True:
+            if self.played(relative):  # a player that jumps to another place would read the new file as if it were the old one
+                self.stage_is("replace")
+                self.now["slow"]["held"] = True
+                if time.monotonic() > until:
+                    raise Trouble("someone was watching this video for more than 3 hours, so nothing was changed")
+                time.sleep(3)
+                continue
+            self.now.get("slow", {}).pop("held", None)
             with self.writing:  # nobody else may be changing or listing this video now
                 if "scan" not in self.now:
                     with self.row:

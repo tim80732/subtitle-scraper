@@ -16,6 +16,7 @@ from app import App
 from downloads import BIGGEST, Unusable
 from engine import Engine
 from jellyfin import Jellyfin
+from plex import Plex
 from r3sub import R3sub
 from sonarr import Radarr, Sonarr
 from subhd import SubHD
@@ -248,6 +249,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 raise Unusable(str(error)) from None
             return app.jellyfin_about()
+        elif path == "/api/plex":
+            now = app.plex_about()
+            try:
+                app.use_plex(HERE, str(given.get("address", now["address"])), str(given.get("key", "")), str(given.get("folder", now["folder"])))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.plex_about()
         elif path == "/api/pause":
             app.pause(HERE, bool(given["on"]))
         elif path == "/api/save":
@@ -285,19 +293,22 @@ def main():
         sys.exit(f"{CONFIG} can't be written to. Its owner on the server must be nobody:users")
     ai = AI(os.path.join(CONFIG, "ai.json"))
     app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai,
-              Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD(), Radarr("", os.path.join(CONFIG, "radarr.key")))
+              Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD(), Radarr("", os.path.join(CONFIG, "radarr.key")), Plex("", os.path.join(CONFIG, "plex.key")))
     app.sonarr.address, app.radarr.address = app.store.setting("sonarr", ""), app.store.setting("radarr", "")
     app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     saved = app.store.setting("jellyfin")
     if saved is not None:
         app.jellyfin.address, app.jellyfin.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
+    saved = app.store.setting("plex")
+    if saved is not None:
+        app.plex.address, app.plex.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
     if app.store.setting("solver") is not None:  # what was saved on the Settings page counts for more
         app.site.solver = app.store.setting("solver")
         app.site.state = "checking" if app.site.solver else "off"
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
     Handler.engine = engine
-    app.tracks, app.stop_trim = engine.library_tracks, engine.stop
+    app.tracks, app.stop_trim, engine.played = engine.library_tracks, engine.stop, lambda path: app.is_played(HERE, path)
     app.start()
     engine.start()
     threading.Thread(target=ai.start, daemon=True).start()

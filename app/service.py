@@ -1,4 +1,5 @@
 """Another app on the network that is reached with an address and a key."""
+import collections
 import os
 import re
 import urllib.error
@@ -44,3 +45,28 @@ class Service:
             return "key refused" if error.code in (401, 403) else "not reachable"
         except (OSError, ValueError, KeyError, TypeError):
             return "not reachable"
+
+
+class Player(Service):
+    """An app that plays the videos: Jellyfin or Plex."""
+
+    def __init__(self, address, key_file):
+        super().__init__(address, key_file)
+        self.folders = {}  # {server: how the other app names that server's media folder}
+
+    def paths(self):
+        """The path of every film and episode, as the other app knows it."""
+        raise NotImplementedError
+
+    def match(self, videos, folder):
+        """(folder, how many of these videos the other app has in it, the path of one of them). An empty folder is found by the names of the files."""
+        known = self.paths()
+        if not folder:
+            ours, places = set(videos), collections.Counter()
+            for path in known:
+                for top in re.finditer(r"/(?=(?:movies|tv)/)", path):
+                    if path[top.end():] in ours:
+                        places[path[:top.start()]] += 1
+            folder = places.most_common(1)[0][0] if places else ""
+        found = sorted(path for path in videos if f"{folder}/{path}" in known) if folder else []
+        return folder, len(found), f"{folder}/{found[0]}" if found else ""

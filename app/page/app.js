@@ -6,7 +6,7 @@ const work = document.querySelector('#work');
 let shown = '', timer = 0, noteTimer = 0;
 const opened = new Set(), picked = {}, looks = {}, labelled = {}, answers = new Map();
 const BIGGEST = 200 * 1024 * 1024;
-let draft = null, solverDraft = null, jellyfinDraft = null;  // what was typed in the settings but not saved yet
+let draft = null, solverDraft = null;  // what was typed in the settings but not saved yet
 
 // --- small helpers ----------------------------------------------------------------------------
 function el(tag, props, ...kids) {
@@ -95,7 +95,7 @@ const views = {
   history: { load: () => call('api/history'), draw: drawHistory },
   settings: {
     load: () => call('api/state'), draw: drawSettings,
-    matters: data => [data.options, data.jellyfin_about, data.ai, data.solver, data.sonarr, data.radarr, data.counts.videos],
+    matters: data => [data.options, data.jellyfin_about, data.plex_about, data.ai, data.solver, data.sonarr, data.radarr, data.counts.videos],
   },
 };
 
@@ -1153,7 +1153,7 @@ function drawSettings(data) {
   }));
   const app = (name, details, look, inside) => el('details', { className: 'past app', open: opened.has('app' + name), ontoggle: event => { if (event.target.open === opened.has('app' + name)) return; if (event.target.open) opened.add('app' + name); else opened.delete('app' + name); refresh(true); } },
     el('summary', { key: 'app' + name }, el('div', { className: 'grow' }, name, sub(details)), look, chevron()), opened.has('app' + name) && el('div', { className: 'in form' }, inside()));
-  const { ai, jellyfin_about: jellyfin, solver, sonarr, radarr } = data;
+  const { ai, jellyfin_about: jellyfin, plex_about: plex, solver, sonarr, radarr } = data;
   return [columns(
     part('half', el('h3', {}, 'Subtitles to keep'),
       el('div', { className: 'rows' },
@@ -1177,7 +1177,8 @@ function drawSettings(data) {
         app('AI', 'Checks that the words of a subtitle are right', tag(...(AI_STATES[ai.state] || [ai.state, 'bad'])), () => drawAI(ai)),
         app('Sonarr', 'Tells the original language of a show', serviceTag(sonarr), () => drawSonarr(sonarr, 'Sonarr')),
         app('Radarr', 'Tells the original language of a movie', serviceTag(radarr), () => drawSonarr(radarr, 'Radarr')),
-        app('Jellyfin', 'Shows new subtitles right away', jellyfinTag(jellyfin), () => drawJellyfin(jellyfin, data.counts.videos)),
+        app('Plex', 'Shows new subtitles and trimmed videos right away', playerTag(plex), () => drawPlayer(plex, data.counts.videos, 'Plex')),
+        app('Jellyfin', 'Shows new subtitles and trimmed videos right away', playerTag(jellyfin), () => drawPlayer(jellyfin, data.counts.videos, 'Jellyfin')),
         app('FlareSolverr', "Gets past r3sub's browser check", tag(...(SOLVER_STATES[solver.state] || [solver.state, 'bad'])), () => drawSolver(solver)),
         app('Link for Sonarr and Radarr', 'Tells the app about a new video right away', null, () => [el('div', { className: 'line' }, el('div', { className: 'grow' },
           sub('Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))])),
@@ -1186,35 +1187,41 @@ function drawSettings(data) {
         setting('Fix unclear Chinese labels in the video', ['Changes only the label, never picture, sound or subtitles. Files that a torrent still uses wait until it\'s gone'], check('fix', options.fix_labels, on => ({ fix_labels: on }))))))];
 }
 
-const JELLYFIN_STATES = { connected: ['Connected', 'ok'], 'no key': ['Needs an address and a key', 'warn'], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] };
-const jellyfinTag = jellyfin => tag(...(jellyfin.state === 'connected' && jellyfin.found === 0 ? ['No videos found', 'warn'] : JELLYFIN_STATES[jellyfin.state] || [jellyfin.state, 'bad']));
+const PLAYER_STATES = { connected: ['Connected', 'ok'], 'no key': ['Not used', ''], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] };
+const playerTag = player => tag(...(player.state === 'connected' && player.found === 0 ? ['No videos found', 'warn'] : player.state === 'no key' && player.address ? ['Without a key', 'warn'] : PLAYER_STATES[player.state] || [player.state, 'bad']));
 const serviceStates = service => ({ connected: ['Connected', 'ok'], 'no key': service.address ? ['Without a key', 'warn'] : ['Not used', ''], 'key refused': ['Key refused', 'bad'], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'] });
 const serviceTag = service => tag(...(serviceStates(service)[service.state] || [service.state, 'bad']));
 const SOLVER_STATES = { connected: ['Connected', 'ok'], off: ['Not used', ''], checking: ['Checking', ''], 'not reachable': ['Not reachable', 'bad'], 'something else answers': ["That isn't FlareSolverr", 'bad'] };
 
-function drawJellyfin(jellyfin, videos) {
-  const states = JELLYFIN_STATES, now = { address: jellyfin.address, key: '', folder: jellyfin.folder, ...jellyfinDraft }, connected = jellyfin.state === 'connected';
-  const field = (name, label, placeholder) => el('input', { type: name === 'key' ? 'password' : 'text', value: now[name], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
-    key: 'jellyfin' + name, oninput: event => { jellyfinDraft = { ...jellyfinDraft, [name]: event.target.value }; } });
+// Jellyfin and Plex: an address, a key, and where they have the videos
+const PLAYERS = {
+  Jellyfin: { port: 8096, key: 'API key', where: 'Make one in Jellyfin under Dashboard, API Keys', path: 'Open its ⋮ menu and choose Media Info.' },
+  Plex: { port: 32400, key: 'Token', where: 'In Plex Web, open any film, then ⋯, Get Info, View XML. The address of that page ends with X-Plex-Token=, and what follows is the token', path: 'Open its ⋯ menu and choose Get Info.' },
+};
+const playerDrafts = {};  // what was typed but not saved yet
+function drawPlayer(player, videos, name) {
+  const small = name.toLowerCase(), told = PLAYERS[name], now = { address: player.address, key: '', folder: player.folder, ...playerDrafts[name] }, connected = player.state === 'connected';
+  const field = (part, label, placeholder) => el('input', { type: part === 'key' ? 'password' : 'text', value: now[part], placeholder, autocomplete: 'off', spellcheck: false, 'aria-label': label,
+    key: small + part, oninput: event => { playerDrafts[name] = { ...playerDrafts[name], [part]: event.target.value }; } });
   const line = (label, details, input, more) => el('div', { className: 'line wide' }, el('div', { className: 'grow' }, label, sub(details), more), input);
-  const byHand = el('details', { className: 'how', open: opened.has('jellyfinhow'), ontoggle: event => { if (event.target.open) opened.add('jellyfinhow'); else opened.delete('jellyfinhow'); } },
-    el('summary', { key: 'jellyfinhow' }, 'How to find it yourself'),
-    el('ol', { className: 'sub' }, el('li', {}, 'In Jellyfin, open any film that is on this server.'), el('li', {}, 'Open its ⋮ menu and choose Media Info.'),
-      el('li', {}, 'Look at Path, for example ', el('code', {}, el('b', {}, '/data/media'), '/movies/Tenet (2020)/Tenet (2020).mkv')),
+  const byHand = el('details', { className: 'how', open: opened.has(small + 'how'), ontoggle: event => { if (event.target.open) opened.add(small + 'how'); else opened.delete(small + 'how'); } },
+    el('summary', { key: small + 'how' }, 'How to find it yourself'),
+    el('ol', { className: 'sub' }, el('li', {}, `In ${name}, open any film that is on this server.`), el('li', {}, told.path),
+      el('li', {}, 'Look at its path, for example ', el('code', {}, el('b', {}, '/data/media'), '/movies/Tenet (2020)/Tenet (2020).mkv')),
       el('li', {}, 'Copy only the part before /movies or /tv. Here that is ', el('code', {}, el('b', {}, '/data/media')))));
-  const matched = connected && jellyfin.found !== null && (jellyfin.found ? sub(`Jellyfin has ${jellyfin.found} of ${amount(videos, 'video')} there, for example ${jellyfin.example}`)
-    : sub(jellyfin.folder ? 'None of your videos is in that folder in Jellyfin. Empty the field and save, and the app looks for the right one' : "The app couldn't find your videos in Jellyfin. Does a library there have the same files?"));
+  const matched = connected && player.found !== null && (player.found ? sub(`${name} has ${player.found} of ${amount(videos, 'video')} there, for example ${player.example}`)
+    : sub(player.folder ? `None of your videos is in that folder in ${name}. Empty the field and save, and the app looks for the right one` : `The app couldn't find your videos in ${name}. Does a library there have the same files?`));
   return [
-    line('Address', ['After adding a subtitle, the app asks Jellyfin to look at that one video again. The subtitle then shows up without a library scan. Planned trimming also waits while someone is watching'], field('address', 'Address of Jellyfin', 'http://…:8096')),
-    line('API key', ['Make one in Jellyfin under Dashboard, API Keys. It stays on the server and is never shown again'], field('key', 'Jellyfin API key', jellyfin.key ? 'Saved' : 'Paste the key here')),
-    line('Media folder in Jellyfin', ['The same video can have another path in Jellyfin than in this app. With the wrong folder, new subtitles are saved but Jellyfin is never told about them.', 'Leave this empty, and the app finds it by comparing file names'].join(' '),
-      field('folder', 'Media folder in Jellyfin', 'Empty: found by itself'), byHand),
+    line('Address', [`After adding a subtitle or trimming a video, the app asks ${name} to look at that one video again, so it shows up without a library scan. A video that someone is watching isn't replaced, and planned trimming waits`], field('address', `Address of ${name}`, `http://…:${told.port}`)),
+    line(told.key, [`${told.where}. It stays on the server and is never shown again`], field('key', `${name} ${told.key}`, player.key ? 'Saved' : `Paste the ${told.key.replace('T', 't')} here`)),
+    line(`Media folder in ${name}`, [`The same video can have another path in ${name} than in this app. With the wrong folder, new subtitles are saved but ${name} is never told about them.`, 'Leave this empty, and the app finds it by comparing file names'].join(' '),
+      field('folder', `Media folder in ${name}`, 'Empty: found by itself'), byHand),
     el('div', { className: 'line' }, el('div', { className: 'grow' }, matched),
       button('Save and test', does(async () => {
-        const { state, found } = await call('api/jellyfin', { address: jellyfin.address, folder: jellyfin.folder, key: '', ...jellyfinDraft });
-        jellyfinDraft = null;
-        return state !== 'connected' ? `Saved, but: ${(states[state] || [state])[0].toLowerCase()}` : found ? 'Jellyfin is connected, and your videos were found' : 'Jellyfin is connected, but your videos were not found there';
-      }), { key: 'savejellyfin' }))];
+        const { state, found } = await call('api/' + small, { address: player.address, folder: player.folder, key: '', ...playerDrafts[name] });
+        delete playerDrafts[name];
+        return state !== 'connected' ? `Saved, but: ${(PLAYER_STATES[state] || [state])[0].toLowerCase()}` : found ? `${name} is connected, and your videos were found` : `${name} is connected, but your videos were not found there`;
+      }), { key: 'save' + small }))];
 }
 
 const services = {};  // what was typed for Sonarr and Radarr but not saved yet

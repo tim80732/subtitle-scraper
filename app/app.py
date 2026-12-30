@@ -37,7 +37,7 @@ HD_LOOKS = 10               # pages of single subtitles that are read for one ti
 HD_LATER = 6 * 3600         # seconds after which SubHD is asked again if it couldn't be
 GUESSES = 20                # films that a dropped file without a telling name is compared with
 UNUSED = 86400              # seconds after which what the app downloaded itself is deleted, once nobody needs it any more
-WATCHED = 30                # seconds between questions to Jellyfin whether someone is watching
+WATCHED = 30                # seconds between questions to Jellyfin and Plex whether someone is watching
 GONE = 120                  # seconds without a word after which a server counts as not connected
 SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Apple TV", "NF": "Netflix", "HULU": "Hulu", "PCOK": "Peacock", "PMTP": "Paramount+",
             "MAX": "HBO Max", "HMAX": "HBO Max", "HBO": "HBO", "IT": "iTunes", "MA": "Movies Anywhere", "CR": "Crunchyroll", "STAN": "Stan", "CRAV": "Crave",
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL,
 CREATE TABLE IF NOT EXISTS accepted(server TEXT, path TEXT, problem TEXT, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS drops(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, name TEXT, folder TEXT, titles TEXT DEFAULT '[]', problem TEXT DEFAULT '', gone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS refresh(server TEXT, path TEXT, since REAL, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS plexes(server TEXT, path TEXT, since REAL, inside INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, name TEXT, about TEXT, ended REAL DEFAULT 0, state TEXT DEFAULT 'open',
     stage TEXT DEFAULT 'search', steps TEXT DEFAULT '{}', wanted INTEGER DEFAULT 0, added INTEGER DEFAULT 0, paths TEXT DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS given(title INTEGER, folder TEXT, name TEXT, at REAL, PRIMARY KEY(title, folder));
@@ -225,10 +226,11 @@ def amount(number, word):
 
 
 class App:
-    def __init__(self, name, config, jellyfin, site, ai, sonarr, hd, radarr=None):
+    def __init__(self, name, config, jellyfin, site, ai, sonarr, hd, radarr=None, plex=None):
         """name: this server, as shown on the page."""
         self.name, self.ai = name, ai
         self.radarr, self.tracks, self.stop_trim, self.watched = radarr, lambda folder="": {}, lambda path, kind="trim": None, (0, False)
+        self.plex, self.plex_state, self.plex_matched, self.plex_later, self.playing, self.blocked = plex, "checking", (None, ""), 0, [], set()
         self.config, self.jellyfin, self.site, self.sonarr, self.hd = config, jellyfin, site, sonarr, hd
         self.downloads, self.files = os.path.join(config, "downloads"), os.path.join(config, "files")
         os.makedirs(self.downloads, exist_ok=True)
@@ -337,6 +339,13 @@ class App:
         self.store.write("INSERT INTO events(at, server, title, name, text, tone) VALUES(?, ?, ?, ?, ?, ?)", time.time(), server,
                          self.title_id(server, path) if path else None, short(path) if path else server, text, tone)
 
+    def tell(self, server, path, inside=False):
+        """Jellyfin and Plex should look at a video again. inside: the video itself changed, not only the files next to it."""
+        self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+        if self.plex and self.plex.key():
+            self.store.write("INSERT INTO plexes VALUES(?, ?, ?, ?) ON CONFLICT(server, path) DO UPDATE SET since = excluded.since, inside = max(inside, excluded.inside)", server, path, time.time(), int(inside))
+            self.plex_later = 0
+
     # --- the servers ----------------------------------------------------------------------------
     def settings_for(self, server):
         options = self.options()
@@ -404,7 +413,7 @@ class App:
         elif kind == "restamp":
             if message["labels"]:
                 self.event(server, path, "Label changed to " + " and ".join(message["labels"]), "ok")
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path, True)
         elif kind == "save" and ok:
             if about.get("imdb"):
                 self.store.write("UPDATE titles SET imdb = ? WHERE id = ? AND imdb = ''", about["imdb"], title)
@@ -415,7 +424,7 @@ class App:
             if "zh" in message["saved"]:
                 self.forget_check(server, path)
             if message["saved"]:
-                self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+                self.tell(server, path)
             if about.get("new") and not row["zh"]:
                 self.arrived(title)
         elif kind == "reference" and ok:
@@ -427,7 +436,7 @@ class App:
                 self.forget_check(server, path)
                 self.store.write("UPDATE runs SET added = added + 1 WHERE title = ? AND state = 'open'", title)
                 self.event(server, path, "Chinese added · " + about.get("from", ""), "warn" if row["problem"] else "ok")
-                self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+                self.tell(server, path)
             else:
                 self.event(server, path, f"Chinese not added: {message['text']}", "bad")
             self.adding.pop(message.get("re"), None)
@@ -437,17 +446,17 @@ class App:
         elif kind in ("trim", "trimnew"):
             self.trim_result(server, path, message, title or self.title_id(server, path))
         elif kind == "first" and ok:
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path, True)
         elif kind == "check":
             self.check_result(server, path, message)
         elif kind == "retime" and ok and "delay" in about:
             self.forget_check(server, path)
             self.store.write("INSERT OR REPLACE INTO delays VALUES(?, ?, ?, ?, ?)", server, path, time.time(), about["delay"], message["placed"])
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path)
         elif kind == "retime" and ok:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
             self.store.write("UPDATE checks SET state = 'fixed', at = ?, file = ?, placed = ? WHERE server = ? AND path = ?", time.time(), message["file"], message["placed"], server, path)
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path)
         elif kind == "remove" and ok:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ? AND placed = ?", server, path, message.get("placed", 0))
             row = self.store.one("SELECT off, body FROM checks WHERE server = ? AND path = ? AND state = 'fixed' AND placed = ?", server, path, message.get("placed", 0))
@@ -458,7 +467,7 @@ class App:
         elif kind == "clean" and ok:
             self.forget_check(server, path)
             self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path)
         elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove", "first", "retime"):  # those were answered on the page
             self.event(server, path, message["text"], "bad")
 
@@ -1580,7 +1589,7 @@ class App:
         """The user doesn't want a download that was added. The AI must not add it once more."""
         answer = self.ask(server, "remove", path, placed=placed)
         if answer.get("cleaned"):  # the same subtitle as before, only with its marks again
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path)
             return
         title = self.title_id(server, path)
         for ident, results in self.store.read("SELECT id, results FROM candidates WHERE title = ?", title):
@@ -1588,7 +1597,7 @@ class App:
                 self.note(ident, path, used=False, review={"ok": False, "why": "you took it back"})
         if self.title(title).season < 0:
             self.store.write("UPDATE runs SET state = 'none' WHERE title = ? AND state = 'done'", title)
-        self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+        self.tell(server, path)
         self.settle(title)
 
     def use(self, ident, only=None):
@@ -1867,7 +1876,7 @@ class App:
                             for name, info in sorted(self.servers.items())],
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
-                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
+                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "options": self.options(),
                 "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def latest(self, most):
@@ -2086,7 +2095,7 @@ class App:
             going = here if path and here.get("path") == path else {}
             found.append({"title": ident, "name": self.heading(title), "count": most or len(json.loads(gone)), "even": bool(even), "add": len(json.loads(extra)), "note": note, "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
                           "stage": going.get("stage", ""), "percent": going.get("percent") or 0, "time": time.strftime("%H:%M", time.localtime(at)) if timed else "",
-                          "waits": bool(timed and at <= now and self.watched[1] and not path and state not in ("done", "stuck"))})
+                          "waits": bool(going.get("held") or state not in ("done", "stuck") and not path and (timed and at <= now and self.watched[1] or ident in self.blocked))})
         return found
 
     def finished(self):
@@ -2355,15 +2364,22 @@ class App:
         return count
 
     def someone_watches(self):
-        """Asked at most every half minute. Without Jellyfin nobody can tell, so nothing waits."""
-        if self.jellyfin_state != "connected":
-            return False
+        """Asked at most every half minute. Without Jellyfin and Plex nobody can tell, so nothing waits."""
         if time.monotonic() - self.watched[0] > WATCHED or not self.watched[0]:
-            try:
-                self.watched = time.monotonic(), self.jellyfin.watching()
-            except (OSError, ValueError, KeyError, TypeError):
-                self.watched = time.monotonic(), False
+            found = []
+            for name, player, state in (("Plex", self.plex, self.plex_state), ("Jellyfin", self.jellyfin, self.jellyfin_state)):
+                if player and state == "connected":
+                    try:
+                        found += [{"app": name, "file": file, "at": at, "paused": paused, "ours": next(((server, file[len(folder) + 1:]) for server, folder in player.folders.items() if file.startswith(folder + "/")), None)}
+                                  for file, at, paused in player.now()]
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+            self.playing, self.watched = found, (time.monotonic(), bool(found))
         return self.watched[1]
+
+    def is_played(self, server, path):
+        """Whether someone is watching this very video."""
+        return self.someone_watches() and any(one["ours"] == (server, path) for one in self.playing)
 
     def trimmer(self):
         while True:
@@ -2378,31 +2394,43 @@ class App:
     def trim_step(self):
         """Hand the next video to its server when the one before it is done. One title after another."""
         self.store.write("DELETE FROM trims WHERE state = 'done' AND ended < ?", time.time() - 15)
-        row = self.store.one("SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'run'") or self.store.one(
-            "SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'plan' AND at <= ? ORDER BY timed, at, title LIMIT 1", time.time())
-        if not row or row[5]:
-            return
-        ident, gone, timed, state, paths, _, extra, failed = row
+        rows, self.blocked = self.store.read("SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'run'") or self.store.read(
+            "SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'plan' AND at <= ? ORDER BY timed, at, title", time.time()), set()
+        for row in rows:
+            if self.hand_out(*row):
+                return
+
+    def hand_out(self, ident, gone, timed, state, paths, now, extra, failed):
+        """The next video of one title. False if it has to wait because someone is watching, and then another title may go first."""
+        if now:
+            return True
         title, paths = self.title(ident), json.loads(paths)
         if timed and self.someone_watches():
-            return
+            return False
         if title and not paths and json.loads(failed):  # these can be tried again
             self.store.write("UPDATE trims SET state = 'stuck', now = '', timed = 0, paths = failed, failed = '[]', total = ?, done = 0 WHERE title = ?", len(json.loads(failed)), ident)
-            return self.nudge()
+            self.nudge()
+            return True
         if not title or not paths:
             self.store.write("UPDATE trims SET state = 'done', now = '', ended = ? WHERE title = ?", time.time(), ident)
-            return self.nudge()
+            self.nudge()
+            return True
+        path = next((one for one in paths if not self.is_played(title.server, one)), None)  # one that is being watched comes last
+        if not path:
+            self.blocked.add(ident)
+            return False
         if self.connected(title.server):
             with self.store.together():
-                self.store.write("UPDATE trims SET state = 'run', now = ?, paths = ? WHERE title = ?", paths[0], json.dumps(paths[1:]), ident)
-                self.send(title.server, "trim", paths[0], gone=json.loads(gone), add=json.loads(extra))
+                self.store.write("UPDATE trims SET state = 'run', now = ?, paths = ? WHERE title = ?", path, json.dumps([one for one in paths if one != path]), ident)
+                self.send(title.server, "trim", path, gone=json.loads(gone), add=json.loads(extra))
+        return True
 
     def trim_result(self, server, path, message, title):
         """One video is done, or it was left alone, and then the user should know why."""
         if message["ok"] and (message.get("gone") or message.get("added")):
             parts = [message["gone"] and f"{amount(message['gone'], 'track')} removed: {message['words']}", message.get("added") and "added: " + ", ".join(message["added"])]
             self.event(server, path, "Trimmed · " + "; ".join(filter(None, parts)), "ok")
-            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
+            self.tell(server, path, True)
             if message["kind"] == "trimnew":
                 self.store.write("INSERT OR REPLACE INTO trimmed VALUES(?, ?, ?, ?)", server, path, time.time(), message["gone"])
         elif not message["ok"] and message["text"] != "stopped":
@@ -2445,6 +2473,8 @@ class App:
             except Exception as error:
                 self.jellyfin_state = "not reachable"
                 print(f"Jellyfin: {error}", flush=True)
+            if self.plex:
+                self.serve_plex()
             if time.time() - tidied > 3 * 3600:
                 self.tidy()
                 tidied = time.time()
@@ -2471,6 +2501,61 @@ class App:
             self.store.write("DELETE FROM trimmed WHERE at < ?", time.time() - 86400)
             self.store.write("DELETE FROM checks WHERE NOT EXISTS(SELECT 1 FROM videos v WHERE v.server = checks.server AND v.path = checks.path)")
             self.store.write("DELETE FROM runs WHERE title NOT IN (SELECT title FROM videos) AND state != 'done'")
+
+    def serve_plex(self):
+        """What chores() does for Jellyfin, for Plex. It has its own list, so that neither waits for the other."""
+        now = time.monotonic()
+        try:
+            if self.plex_state in ("checking", "no key") or now > self.plex.tested + 600:
+                self.plex_state, self.plex.tested = self.plex.test(), now
+            if self.plex_state != "connected":
+                return
+            if self.servers and now > self.plex.learned + (86400 if self.plex.folders else 600):
+                self.plex.learned = now
+                for server in list(self.plex.folders or self.servers):
+                    self.match_plex(server)
+                for (server, folder), imdb in self.plex.shows().items():
+                    self.store.write("UPDATE titles SET imdb = ? WHERE server = ? AND folder = ? AND imdb = ''", imdb, server, folder)
+            rows = self.store.read("SELECT server, path, since, inside FROM plexes")
+            if rows and self.plex.folders and now > self.plex_later:
+                unknown = set(self.plex.refresh([(server, path, inside) for server, path, _, inside in rows]))
+                for server, path, since, _ in rows:
+                    if (server, path) not in unknown or time.time() - since > 86400:
+                        self.store.write("DELETE FROM plexes WHERE server = ? AND path = ? AND since = ?", server, path, since)
+                self.plex_later = now + 300  # one that it doesn't know yet is asked for again later
+        except Exception as error:
+            self.plex_state = "not reachable"
+            print(f"Plex: {type(error).__name__}", flush=True)
+
+    def plex_about(self):
+        """For the page. The key itself is never shown."""
+        return {"address": self.plex.address, "key": bool(self.plex.key()), "state": self.plex_state, "folder": next(iter(self.plex.folders.values()), ""),
+                "found": self.plex_matched[0], "example": self.plex_matched[1]} if self.plex else {}
+
+    def use_plex(self, server, address, key, folder):
+        """Another address, key or media folder. An empty folder is looked up in Plex."""
+        self.plex.connect(address, key)
+        self.plex_state, folder = self.plex.test(), folder.strip().rstrip("/")
+        self.plex.folders, self.plex.tested, self.plex.learned = {server: folder} if folder else {}, time.monotonic(), float("-inf")
+        self.match_plex(server)
+        self.store.set("plex", {"address": self.plex.address, "folder": self.plex.folders.get(server, "")})
+        if self.plex_matched[0] and not self.store.setting("plexed"):  # what was trimmed before Plex was connected still has its old tracks there
+            self.store.set("plexed", True)
+            for path, in self.store.read("SELECT path FROM videos WHERE server = ? AND title IN (SELECT title FROM events WHERE text LIKE 'Trimmed · %')", server):
+                self.tell(server, path, True)
+
+    def match_plex(self, server):
+        """See whether the videos are where the media folder in Plex says."""
+        self.plex_matched = None, ""
+        if self.plex_state == "connected":
+            try:
+                folder, *self.plex_matched = self.plex.match([path for path, in self.store.read("SELECT path FROM videos WHERE server = ?", server)], self.plex.folders.get(server, ""))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                print(f"Plex: {type(error).__name__}", flush=True)
+                return
+            if folder and not self.plex.folders:
+                self.plex.folders = {server: folder}
+                self.store.set("plex", {"address": self.plex.address, "folder": folder})
 
     def jellyfin_about(self):
         """For the page. The key itself is never shown."""
