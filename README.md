@@ -10,8 +10,8 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
 - **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
-- **Overview** shows how many movies and episodes have Chinese, and what is new in your library. A bar at the bottom of every page shows what the app is working on and how far it is: search, download, timing, AI check. Search your library on Overview to look for a subtitle for any title, also one that has Chinese already: that stays until you choose another. **Clean up** takes adverts and marks out of a file you have; type "clean" to find those. **To do** has what only you can decide, and episodes to download again because another release of the same season has Chinese inside. Its filters show what neither site has, and what you skipped.
-- **Tools** checks and fixes the timing of subtitles you already have, sets a delay by hand, and leaves out sound and subtitles that you don't need. See below.
+- **Overview** shows how many movies and episodes are clean, what runs now, what is planned, what was finished last and what is new in your library. Clean means: it has Chinese, the subtitle isn't known to be out of sync, and players don't start with a dub. On the other pages a bar at the bottom shows what the app is working on.
+- **Library** has every title, and for each one the same three steps: trim tracks, find a subtitle, fix the timing. **To do** in it has what needs you, in five groups. See below.
 - **History** lists every subtitle that was added or cleaned up, every timing that was fixed and every label that was corrected, and can undo them. You can search it and pick one kind of change. It also lists what was trimmed, which can't be undone.
 - **What you handed in** is kept and tried again when a video is replaced by another version, or when a season arrives that a pack already has. **Uploaded subtitles** in History lists it with its size, and can delete it.
 - **When the breaks for adverts differ**, as they do between web services, it finds each break and moves what comes after it. For that it compares the lines with the voices in the video, in small groups from start to end, and only saves a subtitle by itself if they all match. It does this when the subtitle inside the video leaves a doubt or there is none, because it has to read the sound of the whole video.
@@ -23,28 +23,43 @@ Text subtitles are always saved as SRT, because many players can't draw ASS. Adv
 
 A subtitle that gets replaced is first copied to `backups` in the config folder and stays there for 30 days, so that you can undo it. What the app downloaded itself is deleted a day after it was needed.
 
-## Tools
+## Library
 
-### Fix sub timing
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Tick what you want and press Start. **All** can also list only the titles with extra tracks, or with adverts inside a subtitle, which **Clean up** takes out.
 
-Search a title and press an episode, or check a season: what is clearly off is corrected right away. Checking the whole library only lists what is off, with a Fix button for each and one for all.
+### To do
 
-- **How:** the subtitle inside the video comes first, if it is in step with the voices itself. If there is none, or it leaves a doubt, the app listens to the whole video. An episode takes up to a minute, a large 4K film several.
-- **Fix** moves the Chinese file to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too. It can be undone there or in History.
-- Less than 0.4 s is in sync. Up to 0.75 s is hard to notice: it can be fixed, but isn't listed for the whole library.
-- Checking the whole library once more only looks at files that changed.
+| Group | What it has |
+|---|---|
+| Subtitle found | The app isn't sure and lets you decide, or you have to say which of several Traditional tracks is Taiwanese |
+| Manual download | Links that only a person may open, best first, and episodes to download again because another release of the season has Chinese inside. Drop the files there as they are |
+| Wrong sound | Players start with a dub. Fix all only makes the original sound the default and removes nothing |
+| Not searched | What was never searched for, if you switched that off in Settings, and built-in subtitles that aren't saved yet |
+| Errors | What went wrong, with a button to try again |
 
-### Set sub delay
+**Not found** has what neither site has, with the day of the next try, and **Skipped** what you don't want to be asked about. **Drop files for any title** takes several files at once and finds out what each one is for.
 
-For when you saw yourself that a Chinese subtitle is early or late: pick the episode, choose how many seconds earlier or later, and save. It moves the whole file by the same amount and can be undone.
+### Trim tracks
 
-### Trim file tracks
-
-Lists all `.mkv` files with sound or subtitles in other languages, and finds any other one by name. What is ticked is kept. Subtitles in files next to the video are listed as External; tick one to put it into the video as well, the file stays. The rest goes now or at a time you pick. A planned job waits while someone is watching, if Plex or Jellyfin is connected, and a video that someone is watching is never replaced. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on in Settings.
+What is ticked is kept. Subtitles in files next to the video are listed as External; tick one to put it into the video as well, the file stays. The rest goes now or at a time you pick. A planned job waits while someone is watching, if Plex or Jellyfin is connected, and a video that someone is watching is never replaced. New videos can be trimmed right after the import, before their subtitles are looked at; that is off until you switch it on in Settings.
 
 - **Sound:** every track in the original language stays, whatever its format, and can't be removed. English stays unless you untick it. Sonarr and Radarr tell the app the original language; for a title they don't know, no sound is suggested.
-- **Subtitles:** English and Traditional Chinese stay. English with sound descriptions goes if there is ordinary English as well, and so do tracks that only have the foreign-language parts. A track without a label stays. The others are hidden until you ask for them, and you can keep any of them.
+- **Subtitles:** English and Traditional Chinese stay. English with sound descriptions is extra if there is ordinary English as well, and so are tracks that only have the foreign-language parts. A track without a label stays. The others are hidden until you ask for them, and you can keep any of them.
 - **How:** the app writes a new file next to the old one, compares the picture and every track that stays with the original, and only then replaces it. If anything differs, or there isn't room for a second copy, the original stays as it was. **What was removed can't be brought back.** A torrent that still uses the video keeps its own file.
+
+### Find subtitle
+
+Works for every title. If it has Chinese already, that stays until you choose another one.
+
+### Fix timing
+
+What is clearly off is corrected right away, also with **Check all timing** for the whole library. Every correction can be undone in History.
+
+- **How:** the subtitle inside the video comes first, if it is in step with the voices itself. If there is none, or it leaves a doubt, the app listens to the whole video. An episode takes up to a minute, a large 4K film several.
+- The Chinese file is moved to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too.
+- Less than 0.4 s is in sync. Up to 0.75 s is hard to notice, so a check only says so; tick Fix timing once more to correct that as well.
+- Checking the whole library once more only looks at files that changed.
+- **Or move it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
 
 ## Install
 
@@ -95,6 +110,12 @@ Optional. Any OpenAI-compatible API with a model that can see pictures works, al
 If it doesn't answer, the app tries again every 15 minutes. Without an AI, the app shows you the pictures and the choices.
 
 Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told reliably, so a single Traditional track is simply labelled "Chinese (Traditional)".
+
+## Your own agent
+
+Optional. If you have an agent that can be started through a webhook, every link for a manual download gets a button that sends it there. The app only sends the link; what the agent does with it is up to you, and so are the rules of the site. On the Settings page you give it a name, an address, a secret and your own prompt, in which `{title}`, `{episodes}`, `{downloadlink}` and `{version}` are filled in.
+
+It gets a `POST` with JSON: `event_type` is `subtitles`, `prompt` is your text, and `title`, `episodes`, `downloadlink` and `version` are there by themselves as well. **Save and test** sends `event_type` `test`, which your agent should ignore. With a secret, `X-Webhook-Signature-V2` has the HMAC-SHA256, in hex, of the number in `X-Webhook-Timestamp`, a dot and the body.
 
 ## For other programs
 

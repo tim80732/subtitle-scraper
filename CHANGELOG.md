@@ -3,6 +3,18 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
+## 1.4.0, not released yet
+
+- **Library** takes the place of To do and Tools: every title on the left, and for the chosen one its episodes and three steps, with one Start button:
+  trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
+- **For some episodes only**: press the ones you mean, and all three steps are only for those.
+- **To do has five groups**: Subtitle found, Manual download, Wrong sound, Not searched and Errors. Wrong sound is new: titles that start with a dub,
+  with one button that makes the original sound the default everywhere, without removing anything.
+- **Your own agent**: a link for a manual download can be sent to it with one press, with a prompt that you write yourself.
+- **Overview** counts what is clean instead of what has Chinese, and Last finished has subtitles and timing too, not only trimming.
+- After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
+- Extra tracks are kept until you untick them, except where players start with a dub.
+
 ## 1.3.0 — 2026-12-30
 
 - **A layout for wide windows**: two columns, more in view at once, and everything that runs in one place on Overview. A phone keeps one column.

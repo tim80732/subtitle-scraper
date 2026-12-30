@@ -392,8 +392,10 @@ select.clock { min-height: 32px; padding: 3px 8px; font-size: 14px; color: var(-
 .none { padding: 16px 18px; }
 .anyfile, .loose { margin-top: 14px; }
 .anyfile .drop { padding: 22px 18px; }
-.loose .line.wrap { flex-wrap: wrap; justify-content: flex-end; }
-.loose .line.wrap > .grow { flex-basis: 100%; }
+.loose .line.wrap { flex-wrap: wrap; }
+.loose .line.wrap > .grow { flex: 1 1 0; }
+.loose .line.wrap select { order: 3; flex: 1 1 100%; width: 100%; min-width: 0; max-width: 100%; }
+.loose .bad { display: none; }  /* the words below the name say it */
 .one { min-width: 0; }
 .headline { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 18px; }
 .headline .grow { flex: 1; min-width: 0; }

@@ -2476,8 +2476,12 @@ class App:
             self.plan_trim(ident, gone, at, extra, paths)
         for path in files if shift else ():
             self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}})
-        if fix and files:
-            self.check_timing(ident, None, files)
+        if fix and files:  # one that a check found to be slightly off is only corrected if the user wants that, and this is how
+            slight = {path for path, in self.store.read("SELECT c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.title = ? AND c.state IN ('off', 'slight')", ident)} & set(files)
+            for path in sorted(slight):
+                self.send_fix(title.server, path)
+            if set(files) - slight:
+                self.check_timing(ident, None, set(files) - slight)
         if find:
             self.find_again(ident, paths)
 
