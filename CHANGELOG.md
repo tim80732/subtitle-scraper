@@ -3,7 +3,7 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
 [Releases page](https://github.com/tim80732/subtitle-scraper/releases).
 
-## Not released yet
+## 1.3.0 — 2026-12-30
 
 - **A layout for wide windows**: two columns, more in view at once, and everything that runs in one place on Overview. A phone keeps one column.
 - **Tools**, a new page with three tools.
