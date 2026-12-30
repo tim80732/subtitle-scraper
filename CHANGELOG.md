@@ -17,6 +17,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   - **Set sub delay** shows a subtitle earlier or later by the seconds you say.
 - **Uploaded subtitles**, a new tab in History: what you handed in, by title, with its size and a button to delete it. These files are tried again by
   themselves when a video is replaced, and when a season arrives that a pack already has.
+- **History** has a search and a filter for the kind of change.
 - **Less is kept**: what the app downloaded itself is deleted a day after it was needed, and a subtitle that was replaced after 30 days.
 - **Breaks for adverts that differ** are found and corrected. Many web services leave a second or more at each break of a series, so a subtitle
   made for another service was further off after every break, or didn't seem to fit at all.

@@ -255,6 +255,9 @@ class App:
         for column, start in (("extra", "[]"), ("failed", "[]"), ("note", "")):
             if column not in [one[1] for one in self.store.read("PRAGMA table_info(trims)")]:
                 self.store.write(f"ALTER TABLE trims ADD COLUMN {column} TEXT DEFAULT '{start}'")
+        for column in ("most", "even"):
+            if column not in [one[1] for one in self.store.read("PRAGMA table_info(trims)")]:
+                self.store.write(f"ALTER TABLE trims ADD COLUMN {column} INTEGER DEFAULT 0")
         # before SubHD was searched by IMDb number and Chinese name, it could find nothing or another show
         self.store.write("UPDATE titles SET hd = '' WHERE hd != '' AND hd NOT LIKE '%\"chinese\"%'")
         if not self.store.setting("given"):  # files of the user from before they were remembered by title
@@ -1723,7 +1726,8 @@ class App:
             return {"name": name, "title": title, "heading": names.get(title, name), "episode": name.rsplit(" ", 1)[-1] if title_of(path)[1] >= 0 else ""}
         rows, added = ([{**entry, **about(entry["path"])} for entry in labels[part]] for part in ("labels", "added"))
         return {"labels": rows, "added": added, "reading": [short(path) for path in labels["reading"]], "ai": self.ai.state,
-                "events": [event for event in self.latest(60) if not event["text"].startswith(("Label", "Chinese added"))]}
+                "events": [{"at": at, "text": text, "title": title or 0, "name": name, "heading": names.get(title, name), "episode": name.rsplit(" ", 1)[-1] if re.search(r" S\d+E\d+$", name) else ""}
+                           for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE text LIKE 'Trimmed · %' OR text LIKE 'Chinese% saved from the video%' ORDER BY id DESC")]}
 
     def ask(self, server, kind, path, **more):
         """Let a server's engine do something small and wait for the answer."""
@@ -2046,13 +2050,19 @@ class App:
                         name.update(off=name["off"] or one["number"] in gone, count=name["count"] + 1,
                                     fixed=name["fixed"] or one["number"] in fixed and ("original" if one["original"] or one["language"] and one["language"] == known.get(title.folder) else "the only sound") or "")
             unsure = title.folder not in known and len(languages) > 1
-            count = sum(name["off"] for name in names.values())
+            counts = [len(trim.chosen(tracks, {key for key, name in names.items() if name["off"]}, fixed)) for _, tracks, _, fixed in videos.values()]
+            count, even = max(counts), len({one for one in counts if one}) < 2  # tracks with the same name are more than one
             listed_, asked = count or unsure or ident in planned, bool(want) and want in plain(self.heading(title))
             if listed_ or asked:
-                entry = {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "videos": len(videos), "touched": touched, "count": count, **dict(zip(("first", "next"), first.most_common(1)[0][0] if first else ("", ""))),
+                entry = {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "videos": len(videos), "touched": touched, "count": count, "even": even, **dict(zip(("first", "next"), first.most_common(1)[0][0] if first else ("", ""))),
                          "unsure": unsure, "minutes": self.minutes(size, touched), "plan": planned.get(ident)}
                 if ident in more:
-                    chinese, english = self.store.one("SELECT max(zh = 'file'), max(en = 'file') FROM videos WHERE title = ?", ident)
+                    beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file', en = 'file' FROM videos WHERE title = ?", ident)}
+                    chinese, english = (any(one[n] for one in beside.values()) for n in (0, 1))
+                    # so that the page can count for any choice: how many tracks of each name a video has, and how many videos are alike
+                    alike = collections.Counter((tuple(sorted(collections.Counter(trim.key(one) for one in tracks if one["kind"] in ("sound", "subtitle") and one["number"] not in fixed).items())),
+                                                 *beside.get(path, (0, 0))) for path, (_, tracks, _, fixed) in videos.items())
+                    entry["alike"] = [{"has": dict(has), "zh": bool(zh), "en": bool(en), "videos": many} for (has, zh, en), many in alike.items()]
                     entry["external"] = [{"key": key, "name": name} for key, name, there in (("zh", "Chinese (Traditional)", chinese), ("en", "English", english)) if there]  # files next to the videos
                     entry["tracks"] = [{name: value for name, value in one.items() if name != "order"} for one in sorted(names.values(), key=lambda one: one["order"])]
                 found += [entry] if listed_ else []
@@ -2068,13 +2078,13 @@ class App:
     def trims(self):
         """What is trimmed now, what is planned, in the order in which it is done, and what didn't work and waits for the user."""
         found, now, here = [], time.time(), next((job for info in self.servers.values() for job in info["state"]["now"] if job.get("kind") == "trim"), {})
-        for ident, gone, at, timed, state, paths, path, total, done, extra, note in self.store.read(
-                "SELECT title, gone, at, timed, state, paths, now, total, done, extra, note FROM trims ORDER BY state = 'stuck', state = 'plan', at, title"):
+        for ident, gone, at, timed, state, paths, path, total, done, extra, note, most, even in self.store.read(
+                "SELECT title, gone, at, timed, state, paths, now, total, done, extra, note, most, even FROM trims ORDER BY state = 'stuck', state = 'plan', at, title"):
             title = self.title(ident)
             if not title:
                 continue
             going = here if path and here.get("path") == path else {}
-            found.append({"title": ident, "name": self.heading(title), "count": len(json.loads(gone)), "add": len(json.loads(extra)), "note": note, "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
+            found.append({"title": ident, "name": self.heading(title), "count": most or len(json.loads(gone)), "even": bool(even), "add": len(json.loads(extra)), "note": note, "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
                           "stage": going.get("stage", ""), "percent": going.get("percent") or 0, "time": time.strftime("%H:%M", time.localtime(at)) if timed else "",
                           "waits": bool(timed and at <= now and self.watched[1] and not path and state not in ("done", "stuck"))})
         return found
@@ -2110,11 +2120,12 @@ class App:
         if self.store.one("SELECT 1 FROM trims WHERE title = ? AND state = 'run'", ident):
             raise Unusable("this title is being trimmed right now")
         beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file' AND ?, en = 'file' AND ? FROM videos WHERE title = ?", "zh" in extra, "en" in extra, ident)}
-        paths = [path for path, (_, tracks, _, fixed) in self.tracks_in(title) if any(beside.get(path, ())) or any(trim.key(one) in gone and one["number"] not in fixed for one in tracks)]
+        counts = {path: len(trim.chosen(tracks, set(gone), fixed, bool(beside.get(path, (0, 0))[1]))) for path, (_, tracks, _, fixed) in self.tracks_in(title)}
+        paths = [path for path, count in counts.items() if count or any(beside.get(path, ()))]
         if not paths:
             raise Unusable("no video has these tracks any more")
-        self.store.write("INSERT OR REPLACE INTO trims(title, gone, at, timed, state, paths, total, extra) VALUES(?, ?, ?, ?, 'plan', ?, ?, ?)",
-                         ident, json.dumps(gone), self.next_time(at) if at else time.time(), int(bool(at)), json.dumps(paths), len(paths), json.dumps(extra))
+        self.store.write("INSERT OR REPLACE INTO trims(title, gone, at, timed, state, paths, total, extra, most, even) VALUES(?, ?, ?, ?, 'plan', ?, ?, ?, ?, ?)",
+                         ident, json.dumps(gone), self.next_time(at) if at else time.time(), int(bool(at)), json.dumps(paths), len(paths), json.dumps(extra), max(counts.values()), int(len({one for one in counts.values() if one}) < 2))
         if at:
             self.choose_options({"trim_at": at})
         self.nudge()

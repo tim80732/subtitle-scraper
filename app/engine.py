@@ -792,10 +792,7 @@ class Engine:
             raise Trouble("the tracks of this video can't be read")
         _, tracks, gone, fixed = entry
         if "gone" in body:
-            names, plain = set(body["gone"]), any(trim.key(one) == "subtitle: English" for one in tracks) or any(language == "en" for language, *_ in extras)
-            gone = {one["number"] for one in tracks if trim.key(one) in names and one["number"] not in fixed
-                    # an episode without ordinary English keeps the one with sound descriptions, unless no English is wanted at all
-                    and not (one.get("sdh") and one["language"] == "en" and not plain and "subtitle: English" not in names)}
+            gone = trim.chosen(tracks, set(body["gone"]), fixed, any(language == "en" for language, *_ in extras))
         sounds = [one["number"] for one in tracks if one["kind"] == "sound"]
         if sounds and not set(sounds) - gone:
             raise Trouble("no sound would be left")

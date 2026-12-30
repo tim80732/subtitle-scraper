@@ -163,6 +163,7 @@ function keepUp() {  // pages that show something else ask for it now and then
 let spot = 0;
 function jump(hash, title) {
   spot = title;
+  allChanges();
   if (location.hash === hash) refresh(true);
   else location.hash = hash;
 }
@@ -216,6 +217,7 @@ function open() {
   if (inside(now) && here !== null && !inside(here)) back = { hash: here || '#/', y: scrollY };
   restore = here !== null && inside(here) && now === back.hash ? back.y : 0;
   here = now;
+  if (now !== '#/history') allChanges();
   let tab = inside(now) ? back.hash.replace(/^#\/?/, '') || 'home' : name;
   if (['lost', 'skipped'].includes(tab)) tab = 'choose';  // these are filters there
   if (['trimming', 'delay'].includes(tab)) tab = 'tools';
@@ -470,24 +472,32 @@ const startTrim = (one, name = 'Start now') => button(name, does(async () => { a
 const cancelTrim = one => button(one.state === 'run' ? 'Stop' : 'Cancel', does(async () => { await call('api/trim/cancel', { title: one.title }); return one.state === 'stuck' ? 'Taken off the list' : one.done ? `Stopped. ${amount(one.done, 'video')} ${one.done === 1 ? 'was' : 'were'} already done` : 'Nothing was removed'; }),
   { key: 'cancel' + one.title, 'aria-label': `${one.state === 'run' ? 'Stop' : 'Cancel'}: ${one.name}` });
 
-// Remove 3 tracks, Add 1 track, Add 1 and remove 3 tracks
-const trimWork = (add, gone) => (add && gone ? `Add ${add} and remove ${amount(gone, 'track')}` : add ? `Add ${amount(add, 'track')}` : `Remove ${amount(gone, 'track')}`);
-const trimAbout = one => (one.state === 'done' ? 'Trimmed' : one.waits ? 'Waits while someone is watching' : one.total > 1 ? `Video ${Math.min(one.total, one.done + 1)} of ${one.total}` : one.add ? trimWork(one.add, one.count) : `${amount(one.count, 'track')} to remove`);
+// Remove 3 tracks, Add 1 track, Add 1 and remove up to 3 tracks. even: every video has as many
+const trackWords = (number, even) => (even ? '' : 'up to ') + amount(number, 'track');
+const trimWork = (add, gone, even) => (add && gone ? `Add ${add} and remove ${trackWords(gone, even)}` : add ? `Add ${amount(add, 'track')}` : `Remove ${trackWords(gone, even)}`);
+// How many tracks go from one video at most, and from how many videos, for what is ticked now
+function reckon(title, gone, adds) {
+  if (!title.alike) return { most: title.count, even: title.even, videos: title.touched };
+  const sdh = 'subtitle: English (SDH)', plain = 'subtitle: English', found = title.alike.map(one => ({ add: adds.some(key => one[key]), videos: one.videos,
+    tracks: gone.reduce((sum, key) => sum + (key === sdh && !one.has[plain] && !gone.includes(plain) && !(one.en && adds.includes('en')) ? 0 : one.has[key] || 0), 0) }));
+  return { most: Math.max(0, ...found.map(one => one.tracks)), even: new Set(found.map(one => one.tracks).filter(Boolean)).size < 2, videos: found.reduce((sum, one) => sum + (one.tracks || one.add ? one.videos : 0), 0) };
+}
+const trimAbout = one => (one.state === 'done' ? 'Trimmed' : one.waits ? 'Waits while someone is watching' : one.total > 1 ? `Video ${Math.min(one.total, one.done + 1)} of ${one.total}` : one.add ? trimWork(one.add, one.count, true) : `${amount(one.count, 'track')} to remove`);
 const trimJob = one => ({ name: one.name, about: trimAbout(one), names: TRIMMING, at: one.state === 'done' ? 4 : Math.max(0, TRIM_STAGES.indexOf(one.stage)), percent: one.percent, id: one.title, act: one.state === 'run' && cancelTrim(one) });
 
 function drawPlanned(trims) {
   const plans = trims.filter(one => ['plan', 'stuck'].includes(one.state));
   return plans.length > 0 && [el('h3', {}, 'Planned'), el('div', { className: 'rows' }, plans.map(one => el('div', { className: 'plans' }, el('div', { className: 'name' }, one.name),
     one.state === 'stuck' ? el('div', { className: 'sub wrong' }, `Not trimmed${one.total > 1 ? ` (${amount(one.total, 'video')})` : ''}: ${one.note}`)
-      : sub(one.add ? trimWork(one.add, one.count) : `${amount(one.count, 'track')} from ${amount(one.total, 'video')}`, `about ${one.minutes} min`, one.waits && 'waits while someone is watching'),
+      : sub(one.add ? [trimWork(one.add, one.count, one.even), one.total > 1 && amount(one.total, 'video')] : `${trackWords(one.count, one.even)} from ${one.total > 1 ? 'each of ' : ''}${amount(one.total, 'video')}`, `about ${one.minutes} min`, one.waits && 'waits while someone is watching'),
     el('div', { className: 'plan' }, one.state === 'stuck' ? startTrim(one, 'Try again') : one.timed ? moveTrim(one) : tag('Up next'), one.timed && startTrim(one), cancelTrim(one)))))];
 }
 
 function drawFinished(finished) {
   const time = at => (day(at) === 'Today' ? new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : day(at));
-  const about = one => [one.videos > 1 && amount(one.videos, 'episode'), one.count > 0 && `${one.same ? '' : 'up to '}${amount(one.count, 'track')} removed${one.videos > 1 ? ' from each' : ''}`, one.added.length > 0 && `${one.added.join(' and ')} added`].filter(Boolean).join(', ');
+  const about = one => [one.videos > 1 && amount(one.videos, 'episode'), one.count > 0 && `${one.same ? '' : 'up to '}${amount(one.count, 'track')} removed${one.videos > 1 ? ' from each' : ''}`, one.added.length > 0 && `${one.added.join(' and ')} put into the video`].filter(Boolean).join(', ');
   return finished.length > 0 && [el('h3', {}, 'Last finished'), el('div', { className: 'rows' }, finished.map(one => el('div', { className: 'pair' }, el('div', { className: 'grow' }, one.name, sub(large(about(one)))), el('time', {}, time(one.at)))),
-    el('div', { className: 'pair' }, el('a', { href: '#/history', key: 'morefinished' }, 'Show more in History')))];
+    el('div', { className: 'pair' }, el('a', { href: '#/history', key: 'morefinished', onclick: () => { kindShown = 'trimmed'; historySearch.clear(); } }, 'Show more in History')))];
 }
 
 function moveTrims(trims) {  // only the percentage changed, so everything else stays as it is
@@ -878,7 +888,7 @@ function searchField(key, label, placeholder) {
     oninput: () => { clearTimeout(typing); typing = setTimeout(() => refresh(true), 200); } });
   const box = el('label', { className: 'seek' }, field);
   box.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.7 12.7 17 17"/></svg>');
-  return { box, words: () => field.value.trim() };
+  return { box, words: () => field.value.trim(), clear: () => { field.value = ''; } };
 }
 function toolSearch(key, label) {
   const { box, words } = searchField(key, label, 'Search your library'), results = el('div', { className: 'titles results' }), area = el('div', { className: 'rows search' }, box, results);
@@ -996,7 +1006,8 @@ function drawTrimming(data) {
 function drawTrim(title, options, where) {
   const changes = ticks[title.id] || {}, all = title.tracks || [], { plan } = title, off = track => (track.key in changes ? changes[track.key] : track.off) && !track.fixed;
   const gone = all.filter(off), left = all.filter(track => track.kind === 'sound' && !off(track)), beside = title.external || [], adds = beside.filter(one => changes[`add ${one.key}`]);
-  const changed = adds.length > 0 || all.some(track => off(track) !== track.off), count = plan ? plan.count + plan.add : title.tracks ? gone.length + adds.length : title.count;
+  const changed = adds.length > 0 || all.some(track => off(track) !== track.off), sum = reckon(title, gone.map(track => track.key), adds.map(one => one.key)), work = trimWork(adds.length, sum.most, sum.even);
+  const count = plan ? plan.count + plan.add : sum.most + adds.length, even = plan ? plan.even : sum.even;
   const set = change => { ticks[title.id] = change; asking.delete(title.id); refresh(true); };
   const line = track => {
     const last = track.kind === 'sound' && left.length === 1 && left[0] === track, name = track.kind === 'sound' ? track.name : [track.name, track.more].filter(Boolean).join(' ');
@@ -1014,19 +1025,19 @@ function drawTrim(title, options, where) {
   const kept = others.filter(track => !off(track)).length, unfold = `others${title.id}`, listed = opened.has(unfold);
   const rest = others.length > 0 && [el('div', { className: 'track rest' }, el('span', {}, kept === others.length ? `${others.length} other${kept === 1 ? '' : 's'} will be kept` : `${kept ? `${others.length - kept} of ${others.length}` : others.length} other${others.length === 1 ? '' : 's'} will be removed`),
     button(listed ? 'Hide' : 'Show', () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, { className: 'plain', key: where + unfold, 'aria-label': `${listed ? 'Hide' : 'Show'} the other subtitles` })), listed && others.map(line)];
-  const status = plan ? (plan.state === 'run' ? tag('Running', 'blue') : plan.state === 'done' ? tag('Trimmed', 'ok') : plan.state === 'stuck' ? tag('Not trimmed', 'bad') : tag(plan.timed ? `${dayOf(plan.time)} ${plan.time}` : 'Up next')) : title.first ? tag(`Plays ${title.first}`, 'warn') : count ? amount(count, 'track') : title.unsure ? 'Your choice' : 'Nothing';
+  const status = plan ? (plan.state === 'run' ? tag('Running', 'blue') : plan.state === 'done' ? tag('Trimmed', 'ok') : plan.state === 'stuck' ? tag('Not trimmed', 'bad') : tag(plan.timed ? `${dayOf(plan.time)} ${plan.time}` : 'Up next')) : title.first ? tag(`Plays ${title.first}`, 'warn') : count ? trackWords(count, even) : title.unsure ? 'Your choice' : 'Nothing';
   const start = (at, message) => does(async () => { await call('api/trim', { title: title.id, gone: gone.map(track => track.key), add: adds.map(one => one.key), at }); asking.delete(title.id); delete ticks[title.id]; return message; });
-  const videos = title.film ? '' : changed ? `Up to ${amount(title.videos, 'episode')}` : amount(title.touched, 'episode');
+  const videos = title.film ? '' : amount(sum.videos, 'episode');
   let time = options.trim_at;
-  const foot = () => (plan ? el('div', { className: 'foot' }, sub(plan.state === 'plan' ? `Planned: ${trimWork(plan.add, plan.count).toLowerCase()}. Cancel to change the list` : plan.state === 'run' ? `Running: ${trimWork(plan.add, plan.count).toLowerCase()}` : plan.state === 'stuck' ? large(plan.note) : 'Done'),
+  const foot = () => (plan ? el('div', { className: 'foot' }, sub(plan.state === 'plan' ? `Planned: ${trimWork(plan.add, plan.count, plan.even).toLowerCase()}. Cancel to change the list` : plan.state === 'run' ? `Running: ${trimWork(plan.add, plan.count, plan.even).toLowerCase()}` : plan.state === 'stuck' ? large(plan.note) : 'Done'),
     plan.state === 'stuck' && startTrim(plan, 'Try again'), plan.state === 'plan' && plan.timed && [moveTrim(plan), startTrim(plan)], plan.state !== 'done' && cancelTrim(plan))
-    : asking.has(title.id) && gone.length + adds.length ? el('div', { className: 'ask' }, el('p', {}, `${trimWork(adds.length, gone.length)} ${adds.length ? 'in' : 'from'} ${changed && title.videos > 1 ? `up to ${title.videos} videos` : amount(changed ? 1 : title.touched, 'video')}? It takes about ${title.minutes} min and can't be undone.`),
+    : asking.has(title.id) && count ? el('div', { className: 'ask' }, el('p', {}, `${work} ${adds.length ? 'in' : 'from'} ${sum.videos > 1 ? 'each of ' : ''}${amount(sum.videos, 'video')}? It takes about ${title.minutes} min and can't be undone.`),
       el('div', { className: 'plan' }, button('Back', () => { asking.delete(title.id); refresh(true); }, { key: 'askback' }), button('Start now', start('', 'It starts as soon as nothing else is being trimmed'), { key: 'asknow' }),
         el('span', { className: 'later' }, timePicker(time, 'askat', async at => { time = at; await call('api/settings', { trim_at: at }); }), button('Schedule', event => start(time, `Planned: ${dayOf(time).toLowerCase()} at ${time}`)(event), { className: 'main', key: 'asklater' }))))
-      : el('div', { className: 'foot' }, sub(!gone.length && !adds.length ? 'Nothing will be removed' : [videos, `about ${title.minutes} min`].filter(Boolean).join(', ')),
+      : el('div', { className: 'foot' }, sub(!count ? 'Nothing will be removed' : [videos, `about ${title.minutes} min`].filter(Boolean).join(', ')),
         changed && button('Back to suggested', () => set({}), { className: 'plain', key: `suggested${where}${title.id}` }),
         title.first && button(`Only make ${title.next} the default`, does(async () => { await call('api/trim/first', { title: title.id }); return `${title.next} plays first now`; }), { key: `first${where}${title.id}` }),
-        button(gone.length + adds.length ? trimWork(adds.length, gone.length) : 'Remove', () => { asking.add(title.id); refresh(true); }, { disabled: !gone.length && !adds.length, key: `remove${where}${title.id}` })));
+        button(count ? work : 'Remove', () => { asking.add(title.id); refresh(true); }, { disabled: !count, key: `remove${where}${title.id}` })));
   return foldable(where + title.id, { ...title, about: title.version }, status, () => title.tracks && [el('div', { className: 'halves' }, sounds.length > 0 && el('div', {}, heading('Sound', true), sounds.map(line)), beside.length + stay.length + others.length > 0 && el('div', {}, heading('Subtitles', stay.length + others.length > 0 && (!sounds.length || wide.matches || beside.length > 0)), beside.map(outside), stay.map(line), rest)), foot()]);
 }
 
@@ -1036,6 +1047,10 @@ const AI_STATES = {
   'key refused': ['Key refused', 'bad'], 'unknown model': ['Unknown address or model', 'bad'], "can't read pictures": ["Can't read pictures", 'bad'],
 };
 
+const historySearch = searchField('historysearch', 'Search changes', 'Search changes');
+const KINDS = { all: 'All changes', added: 'Added', timing: 'Timing', trimmed: 'Trimmed', other: 'Other' }, KIND_OF = { added: 'added', 'built in': 'added', timing: 'timing', delay: 'timing', trimmed: 'trimmed' };
+let kindShown = 'all';
+function allChanges() { kindShown = 'all'; historySearch.clear(); }
 const historyTabs = now => tabs([['Changes', '#/history'], ['Uploaded subtitles', '#/uploads']], now);
 
 function drawHistory(data) {
@@ -1070,11 +1085,12 @@ function drawHistory(data) {
     put(entry, clean ? 'clean' : timing ? 'timing' : delay ? 'delay' : 'added', timing ? [large(entry.source.slice(14))] : delay ? [entry.source.slice(11)] : clean ? [large(entry.source.replace(/^cleaned up:? ?/, '')) || 'Marks left out'] : source(entry.source), entry.state === 'done' && undo('api/remove', { path: entry.path, placed: entry.id }, 'Taken back. What was there before is in place again'));
   }
   for (const entry of data.labels.filter(one => one.state === 'done')) put(entry, 'label', [...entry.tracks.map(change), by(entry)], undo('api/undo', { path: entry.path, label: entry.id }, 'The old label is back'));
-  const apart = name => { const found = /^(.*?),? (S\d+E\d+|\d+ episodes?)$/.exec(name); return { heading: found ? found[1] : name, episode: found ? found[2] : '' }; };
-  for (const event of data.events.filter(one => SAVED.test(one.text))) put({ at: event.at, title: event.title, ...apart(event.name) }, 'built in', [event.text.split(' · ')[0]]);
+  for (const event of data.events.filter(one => SAVED.test(one.text))) put(event, 'built in', [event.text.split(' · ')[0]]);
   const TRIMMED = /^Trimmed · (?:\d+ tracks? removed: (.*?))?(?:(?:; )?added: (.*))?$/;
-  for (const event of data.events.filter(one => TRIMMED.test(one.text))) put({ at: event.at, title: event.title, ...apart(event.name) }, 'trimmed', (([, gone, added]) => [gone && `Without ${gone}`, added && `${added} added`].filter(Boolean))(TRIMMED.exec(event.text)));
-  const list = [...blocks.values()].sort((a, b) => b.at - a.at), few = 40, shown = opened.has('allhistory') ? list : list.slice(0, few), days = new Map();
+  for (const event of data.events.filter(one => TRIMMED.test(one.text))) put(event, 'trimmed', (([, gone, added]) => [gone && `Without ${gone}`, added && `${added.replace(', ', ' and ')} put into the video`].filter(Boolean))(TRIMMED.exec(event.text)));
+  const wanted = historySearch.words().toLowerCase().split(/\s+/).filter(Boolean), narrowed = wanted.length > 0 || kindShown !== 'all';
+  const fits = block => (kindShown === 'all' || (KIND_OF[block.kind] || 'other') === kindShown) && wanted.every(word => [block.name, ...block.list.flatMap(one => [one.name, one.episode, ...one.words])].join(' ').toLowerCase().includes(word));
+  const list = [...blocks.values()].filter(fits).sort((a, b) => b.at - a.at), few = 40, shown = opened.has('allhistory') ? list : list.slice(0, few), days = new Map();
   for (const block of shown) days.set(day(block.at), [...(days.get(day(block.at)) || []), block]);
   const time = at => new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   const drawBlock = ({ key, kind, at, title, name, list: parts }) => {
@@ -1083,14 +1099,16 @@ function drawHistory(data) {
     const look = kind === 'clean' ? tag('Cleaned up', 'blue') : kind === 'timing' ? tag('Timing fixed', 'blue') : kind === 'delay' ? tag('Delay set', 'blue') : kind === 'trimmed' ? tag('Trimmed', 'blue') : kind === 'label' ? tag('Label corrected') : tag(many ? `${parts.length} added` : 'Added', 'ok');
     const undos = () => el('div', { className: 'undos' }, sorted.map((one, n) => el('div', { title: one.source || '' }, el('span', {}, one.episode || one.name), back(one, n)))), fold = { 'data-title': title || '', open: opened.has(key), ontoggle: event => { if (event.target.open) opened.add(key); else opened.delete(key); } };
     if (wide.matches) {
-      const cells = [el('time', {}, time(at)), el('span', { className: 't' }, name), el('span', { className: 'dim' }, many ? (parts[0].episode ? amount(parts.length, 'episode') : `${parts.length} times`) : parts[0].episode), el('span', { className: 'dim' }, large(same.join(', '))), look];
+      const cells = [el('time', {}, time(at)), el('span', { className: 't' }, name), el('span', { className: 'dim' }, many ? (parts[0].episode ? amount(parts.length, 'episode') : `${parts.length} times`) : parts[0].episode), el('span', { className: 'dim' }, large(same.join(', ')) || (parts[0].episode ? 'Not the same for every episode' : '')), look];
       return many ? el('details', { className: 'past', ...fold }, el('summary', { key: 'past' + key }, cells, chevron()), el('div', { className: 'in' }, undos())) : el('div', { className: 'did', 'data-title': title || '' }, cells, back(parts[0], 0) || el('span'));
     }
     return el('details', { className: 'past', ...fold },
       el('summary', { key: 'past' + key }, el('time', {}, time(at)), el('span', { className: 't' }, name + (!many && parts[0].episode ? ` · ${parts[0].episode}` : '')), look, chevron()),
       el('div', { className: 'in' }, sub(same), many ? undos() : back(parts[0], 0)));
   };
-  return [historyTabs('#/history'), waiting.length > 0 && [el('h3', {}, 'Waiting'), rows(waiting)], !list.length && rows([], 'Nothing yet.'),
+  return [historyTabs('#/history'), el('div', { className: 'with' }, hold(historySearch.box), el('select', { className: 'clock', key: 'kind', 'aria-label': 'Which changes', onchange: event => { kindShown = event.target.value; event.target.blur(); refresh(true); } },
+    Object.entries(KINDS).map(([value, text]) => el('option', { value, selected: value === kindShown }, text)))),
+  !narrowed && waiting.length > 0 && [el('h3', {}, 'Waiting'), rows(waiting)], !list.length && rows([], narrowed ? 'No changes like that.' : 'Nothing yet.'),
     [...days].map(([name, some], n) => [el('h3', {}, name), el('div', { className: 'rows log' }, (n === 0 || wide.matches) && heads(...(wide.matches ? ['Time', 'Title', 'Episode', 'What was done', 'Status', ''] : ['Time', 'Title', 'Status', ''])), some.map(drawBlock))]),
     list.length > few && button(shown.length < list.length ? 'Show older' : 'Show fewer', () => { if (!opened.delete('allhistory')) opened.add('allhistory'); refresh(true); }, { className: 'plain', key: 'allhistory' })];
 }

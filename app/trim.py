@@ -126,6 +126,13 @@ def suggested(tracks, original, lines=()):
     return found
 
 
+def chosen(tracks, names, fixed, english=False):
+    """The numbers of the tracks with these names that go from one video. english: whether an English subtitle is put into it."""
+    plain = english or "subtitle: English" in names or any(key(one) == "subtitle: English" for one in tracks)
+    # an episode without ordinary English keeps the one with sound descriptions, unless no English is wanted at all
+    return {one["number"] for one in tracks if key(one) in names and one["number"] not in fixed and (plain or not (one.get("sdh") and one["language"] == "en"))}
+
+
 def plays_first(tracks):
     """The sound that a player starts with, or None without sound."""
     sounds = [one for one in tracks if one["kind"] == "sound"]
