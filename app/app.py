@@ -1874,10 +1874,10 @@ class App:
                     hand.append({**entry, "offers": json.loads(title.offer or "{}").get("found", []), "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb})
                 else:
                     missing.append(entry)
-        labels = [{"server": server, "path": path, "name": short(path), "ask": ask} for server, path, ask in
-                  read("SELECT server, path, ask FROM videos WHERE ask != '' ORDER BY path")]
-        unread = [{"server": server, "name": short(path), "why": problem} for server, path, problem in
-                  read("SELECT server, path, problem FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
+        labels = [{"server": server, "path": path, "name": short(path), "ask": ask, "title": title} for server, path, ask, title in
+                  read("SELECT server, path, ask, title FROM videos WHERE ask != '' ORDER BY path")]
+        unread = [{"server": server, "name": short(path), "why": problem, "title": title} for server, path, problem, title in
+                  read("SELECT server, path, problem, title FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
         unsaved, paused = dict(read("SELECT server, count(*) FROM videos WHERE unsaved > 0 GROUP BY server")), self.store.setting("paused", [])
         # what the user skipped isn't missing
         have, skipped = collections.Counter(), {ident for ident, in read("SELECT id FROM titles WHERE state = 'skipped'")}
@@ -1887,7 +1887,7 @@ class App:
                     kind = "films" if path.startswith("movies/") else "episodes"
                     have.update([kind] if why else [kind, kind + "_done"])
         sounds = collections.Counter(ident for ident, path in read("SELECT title, path FROM videos") if path in self.sounds() and ident not in skipped)
-        return {"have": {name: have[name] for name in ("films", "films_done", "episodes", "episodes_done")}, "sounds": dict(sounds),
+        return {"have": {name: have[name] for name in ("films", "films_done", "episodes", "episodes_done")}, "sounds": dict(sounds), "unsaved": dict(read("SELECT title, count(*) FROM videos WHERE unsaved > 0 GROUP BY title")), "wrongs": self.wrongs(), "finished": self.lately(),
                 "counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
                 "name": self.name,
                 "library": [{"working": self.connected(name), "paused": name in paused,
@@ -1898,6 +1898,41 @@ class App:
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "agent": self.helper.about() if self.helper else None, "sent": dict(read("SELECT address, at FROM sent")), "options": self.options(),
                 "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
+
+    def wrongs(self):
+        """What went wrong in the last day and wasn't put aside by the user, the newest first. A trim that can be tried again isn't in here, as it is shown by itself."""
+        found, seen, aside = {}, max(self.store.setting("seen", 0), time.time() - 86400), self.store.setting("aside", {})
+        stuck = {title for title, in self.store.read("SELECT title FROM trims WHERE state = 'stuck'")}
+        for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE tone = 'bad' AND at > ? ORDER BY id DESC LIMIT 200", seen):
+            if at > aside.get(str(title or 0), 0) and not (title in stuck and text.startswith("Not trimmed")):
+                found.setdefault((title, name, text), {"at": at, "title": title or 0, "name": name, "text": text})
+        return list(found.values())
+
+    def put_aside(self, title):
+        """The user has seen what went wrong with this title. 0: with nothing in particular."""
+        old = time.time() - 86400
+        self.store.set("aside", {**{name: at for name, at in self.store.setting("aside", {}).items() if at > old}, str(title): time.time()})
+        self.nudge()
+
+    def lately(self, most=5):
+        """What was finished last, the newest first: one entry for a title, a day and a kind of work."""
+        found = {}
+        rows = [(at, title, path and self.spot(path), "Timing fixed", 0) for at, title, path in self.store.read(
+            "SELECT c.at, v.title, c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE c.state = 'fixed' ORDER BY c.at DESC LIMIT 60")]
+        for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE text LIKE 'Chinese added%' OR text LIKE 'Chinese cleaned up%' OR text LIKE 'Chinese saved%' OR text LIKE 'Chinese and English saved%' ORDER BY id DESC LIMIT 200"):
+            rows.append((at, title, name, "Cleaned up" if text.startswith("Chinese cleaned") else "Subtitle added", 0))
+        for at, title, name, words, _ in sorted(rows, reverse=True, key=lambda row: row[0]):
+            one = found.setdefault((title or name, time.strftime("%Y%m%d", time.localtime(at)), words), {"title": title, "at": at, "names": set(), "words": words})
+            one["names"].add(name)
+        done = []
+        for one in found.values():
+            title, names = self.title(one["title"]) if one["title"] else None, one.pop("names")
+            done.append({**one, "name": self.heading(title) if title and len(names) > 1 else min(names), "videos": len(names)})
+        for one in self.finished():
+            parts = [one["count"] and f"{'' if one['same'] else 'up to '}{amount(one['count'], 'track')} removed", one["added"] and f"{' and '.join(one['added'])} put into the video"]
+            words = ", ".join(filter(None, parts))
+            done.append({"title": one["title"], "at": one["at"], "name": one["name"], "videos": one["videos"], "words": words[:1].upper() + words[1:]})
+        return sorted(done, key=lambda one: -one["at"])[:most]
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""
@@ -2393,7 +2428,7 @@ class App:
     def shelf(self):
         """Every title of the library in a line, for the list on the page."""
         troubles, sounds, rows = self.troubles(), self.sounds(), []
-        marks = dict(self.store.read("SELECT title, sum(marks) FROM videos GROUP BY title"))
+        marks, unsaved = (dict(self.store.read(f"SELECT title, sum({what}) FROM videos GROUP BY title")) for what in ("marks", "unsaved > 0"))
         for row in self.store.read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
             title = Title(*row)
             videos = troubles.get(title.id)
@@ -2402,7 +2437,7 @@ class App:
                 kinds = collections.Counter(why[0] for why in bad)
                 rows.append({"id": title.id, "name": self.heading(title), "version": self.version_of(title.id), "film": title.season < 0, "total": len(videos), "bad": len(bad), "why": kinds.most_common(1)[0][0] if len(kinds) == 1 else "",
                              "skipped": title.state == "skipped", "sound": next((sounds[path][0] for path in videos if path in sounds), ""), "sounds": sum(path in sounds for path in videos),
-                             "extra": any(path in self.extras for path in videos), "marks": marks.get(title.id) or 0})
+                             "extra": any(path in self.extras for path in videos), "unsaved": unsaved.get(title.id, 0), "marks": marks.get(title.id) or 0})
         return {"titles": rows}
 
     def steps(self, ident, paths=()):
@@ -2414,7 +2449,8 @@ class App:
         rows = {path: (zh, stamp) for path, zh, stamp in self.store.read("SELECT path, zh, stamp FROM videos WHERE title = ?", ident)}
         some = {path for path in paths if path in rows}
         tracks = next(iter(self.trimming({ident}, only=ident, paths=some)["found"]), None)
-        return {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "skipped": title.state == "skipped", "redo": bool(title.redo),
+        return {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb,
+                "skipped": title.state == "skipped", "redo": bool(title.redo),
                 "marks": self.store.one("SELECT coalesce(sum(marks), 0) FROM videos WHERE title = ?", ident)[0],
                 "busy": bool(self.working and self.working["id"] == ident) or bool(self.store.one("SELECT 1 FROM tasks WHERE title = ? AND after <= ?", ident, time.time() + SETTLE)),
                 "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"),

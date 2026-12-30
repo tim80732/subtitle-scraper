@@ -199,7 +199,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/assign":
             app.assign(int(given["drop"]), int(given["title"]))
         elif path == "/api/dismiss":
-            app.dismiss([int(ident) for ident in given.get("drops", [])])
+            if "title" in given:
+                app.put_aside(int(given["title"]))
+            else:
+                app.dismiss([int(ident) for ident in given.get("drops", [])])
         elif path == "/api/skip":
             app.skip(int(given["title"]))
         elif path == "/api/label":
