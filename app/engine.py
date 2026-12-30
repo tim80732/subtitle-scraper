@@ -763,7 +763,28 @@ class Engine:
     def trim(self, relative, body):
         """Write a video without some tracks, compare what stays with the original, and only then put it in its place.
 
-        body: gone, the names of the tracks to leave out. Without it those that are suggested."""
+        body: gone, the names of the tracks to leave out. Without it those that are suggested. add: zh and en, for the files next to it that go inside."""
+        with tempfile.TemporaryDirectory(dir=self.stage) as folder:
+            return self.written(relative, body, self.extras(relative, body.get("add", ()), folder))
+
+    def extras(self, relative, wanted, folder):
+        """[(language, file, how many lines)] of subtitles next to a video, as they go into it: text always as SRT in UTF-8."""
+        found, beside = [], self.beside(relative)
+        for language in (one for one in trim.INSIDE if one in wanted and beside[one]):
+            name = beside[language][0]
+            with open(os.path.join(os.path.dirname(self.full(relative)), name), "rb") as f:
+                raw = f.read()
+            kind = os.path.splitext(name)[1].lower()[1:]
+            lines = parse(raw, kind)
+            raw, kind = (raw, kind) if kind == "sup" else (write_srt(lines), "srt")
+            if not raw or not lines:
+                raise Trouble("the subtitle next to the video can't be read")
+            found.append((language, os.path.join(folder, f"{language}.{kind}"), raw.count(b" --> ") if kind == "srt" else 0))
+            with open(found[-1][1], "wb") as f:
+                f.write(raw)
+        return found
+
+    def written(self, relative, body, extras):
         full = self.full(relative)
         before, stamp, original = os.stat(full), self.update(relative)["stamp"], self.original(relative)
         entry = self.library_tracks(relative).get(relative)
@@ -771,33 +792,37 @@ class Engine:
             raise Trouble("the tracks of this video can't be read")
         _, tracks, gone, fixed = entry
         if "gone" in body:
-            names, plain = set(body["gone"]), any(trim.key(one) == "subtitle: English" for one in tracks)
+            names, plain = set(body["gone"]), any(trim.key(one) == "subtitle: English" for one in tracks) or any(language == "en" for language, *_ in extras)
             gone = {one["number"] for one in tracks if trim.key(one) in names and one["number"] not in fixed
                     # an episode without ordinary English keeps the one with sound descriptions, unless no English is wanted at all
                     and not (one.get("sdh") and one["language"] == "en" and not plain and "subtitle: English" not in names)}
         sounds = [one["number"] for one in tracks if one["kind"] == "sound"]
         if sounds and not set(sounds) - gone:
             raise Trouble("no sound would be left")
-        if not gone:
+        if not gone and not extras:
             return {"gone": 0, "video": self.update(relative)}
         if not trim.room(os.path.dirname(full), before.st_size):
             raise Trouble("there isn't enough free space for a second copy while it is checked")
         part, left, streams = full + ".part", [one for one in tracks if one["number"] not in gone], [one["number"] for one in tracks if one["kind"]]
         self.store.set("part", part)
         try:
-            self.run(trim.arguments(full, part, tracks, gone, trim.first_after(tracks, gone, original)), "mkvmerge", before.st_size, "copy")
+            self.run(trim.arguments(full, part, tracks, gone, trim.first_after(tracks, gone, original), [(language, file) for language, file, _ in extras]), "mkvmerge", before.st_size, "copy")
             self.stage_is("check")
-            if not trim.same([one for one in trim.read(full) if one["number"] not in gone], trim.read(part)):
+            now = trim.read(part)
+            new, lines = now[len(left):], [one["lines"] for one in list_tracks(part)][-len(extras):] if extras else []
+            if not trim.same([one for one in trim.read(full) if one["number"] not in gone], now[:len(left)]) or [one["kind"] == "subtitle" and (one["chinese"] or one["language"]) for one in new] != [one[0] for one in extras]:
                 raise Trouble("the new file has other tracks than it should, so nothing was changed")
+            if any(there is not None and there < 0.9 * count for there, (_, _, count) in zip(lines, extras)):
+                raise Trouble("the subtitle didn't get into the new file completely, so nothing was changed")
             size = os.path.getsize(part)
             old = trim.hashes(lambda a: self.run(a, "ffmpeg", before.st_size, "check", (0, 50)), full, [n for n, number in enumerate(streams) if number not in gone])
-            new = trim.hashes(lambda a: self.run(a, "ffmpeg", size, "check", (50, 100)), part, range(len([one for one in left if one["kind"]])))
-            if not old or old != new:
+            copy = trim.hashes(lambda a: self.run(a, "ffmpeg", size, "check", (50, 100)), part, range(len([one for one in left if one["kind"]])))
+            if not old or old != copy:
                 raise Trouble("the new file isn't the same as the original, so nothing was changed")
             os.chmod(part, before.st_mode & 0o777)
             os.utime(part, ns=(before.st_atime_ns, before.st_mtime_ns))  # it isn't a new video
             self.stage_is("replace")
-            return self.swap(relative, full, part, before, stamp, tracks, gone)
+            return {**self.swap(relative, full, part, before, stamp, tracks, gone), "added": [one["name"] for one in new]}
         except OSError as error:
             raise Trouble(f"the copy couldn't be written ({error.strerror or type(error).__name__}), so nothing was changed") from None
         finally:

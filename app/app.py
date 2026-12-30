@@ -252,6 +252,9 @@ class App:
             self.store.write("ALTER TABLE runs ADD COLUMN paths TEXT DEFAULT '[]'")
         if "gone" not in [column[1] for column in self.store.read("PRAGMA table_info(drops)")]:
             self.store.write("ALTER TABLE drops ADD COLUMN gone INTEGER DEFAULT 0")
+        for column, start in (("extra", "[]"), ("failed", "[]"), ("note", "")):
+            if column not in [one[1] for one in self.store.read("PRAGMA table_info(trims)")]:
+                self.store.write(f"ALTER TABLE trims ADD COLUMN {column} TEXT DEFAULT '{start}'")
         # before SubHD was searched by IMDb number and Chinese name, it could find nothing or another show
         self.store.write("UPDATE titles SET hd = '' WHERE hd != '' AND hd NOT LIKE '%\"chinese\"%'")
         if not self.store.setting("given"):  # files of the user from before they were remembered by title
@@ -2050,12 +2053,12 @@ class App:
                          "unsure": unsure, "minutes": self.minutes(size, touched), "plan": planned.get(ident)}
                 if ident in more:
                     chinese, english = self.store.one("SELECT max(zh = 'file'), max(en = 'file') FROM videos WHERE title = ?", ident)
-                    entry["external"] = [name for name, there in (("Chinese (Traditional)", chinese), ("English", english)) if there]  # files next to the videos, which are never touched
+                    entry["external"] = [{"key": key, "name": name} for key, name, there in (("zh", "Chinese (Traditional)", chinese), ("en", "English", english)) if there]  # files next to the videos
                     entry["tracks"] = [{name: value for name, value in one.items() if name != "order"} for one in sorted(names.values(), key=lambda one: one["order"])]
                 found += [entry] if listed_ else []
                 looked += [entry] if asked else []
         found, looked = (sorted(some, key=lambda one: plain(one["name"])) for some in (found, looked))
-        return {"titles": found, "found": looked[:40], "more": max(0, len(looked) - 40), "trims": list(planned.values()), "options": self.options(), "origins": bool(known)}
+        return {"titles": found, "found": looked[:40], "more": max(0, len(looked) - 40), "trims": list(planned.values()), "finished": self.finished(), "options": self.options(), "origins": bool(known)}
 
     @staticmethod
     def minutes(size, count):
@@ -2063,18 +2066,32 @@ class App:
         return max(1, round((size / 50e6 + 10 * count) / 60))
 
     def trims(self):
-        """What is trimmed now and what is planned, in the order in which it is done."""
+        """What is trimmed now, what is planned, in the order in which it is done, and what didn't work and waits for the user."""
         found, now, here = [], time.time(), next((job for info in self.servers.values() for job in info["state"]["now"] if job.get("kind") == "trim"), {})
-        for ident, gone, at, timed, state, paths, path, total, done in self.store.read(
-                "SELECT title, gone, at, timed, state, paths, now, total, done FROM trims ORDER BY state = 'plan', at, title"):
+        for ident, gone, at, timed, state, paths, path, total, done, extra, note in self.store.read(
+                "SELECT title, gone, at, timed, state, paths, now, total, done, extra, note FROM trims ORDER BY state = 'stuck', state = 'plan', at, title"):
             title = self.title(ident)
             if not title:
                 continue
             going = here if path and here.get("path") == path else {}
-            found.append({"title": ident, "name": self.heading(title), "count": len(json.loads(gone)), "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
+            found.append({"title": ident, "name": self.heading(title), "count": len(json.loads(gone)), "add": len(json.loads(extra)), "note": note, "at": at, "timed": bool(timed), "state": state, "total": total, "done": done, "minutes": self.minutes(*self.size_of(json.loads(paths))) if state == "plan" else 0,
                           "stage": going.get("stage", ""), "percent": going.get("percent") or 0, "time": time.strftime("%H:%M", time.localtime(at)) if timed else "",
-                          "waits": bool(timed and at <= now and self.watched[1] and not path and state != "done")})
+                          "waits": bool(timed and at <= now and self.watched[1] and not path and state not in ("done", "stuck"))})
         return found
+
+    def finished(self):
+        """What was trimmed, the newest first: one entry for a title and a day."""
+        found = {}
+        for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE text LIKE 'Trimmed · %' ORDER BY id DESC"):
+            count, added = re.fullmatch(r"Trimmed · (?:(\d+) tracks? removed: .*?)?(?:(?:; )?added: (.*))?", text).groups()
+            one = found.setdefault((title or name, time.strftime("%Y%m%d", time.localtime(at))), {"title": title, "at": at, "names": set(), "counts": set(), "added": []})
+            one["names"].add(name)
+            one["counts"].add(int(count or 0))
+            one["added"] += [language for language in (added or "").split(", ") if language and language not in one["added"]]
+        for one in list(found.values())[:40]:
+            title, names, counts = self.title(one["title"]) if one["title"] else None, one.pop("names"), one.pop("counts")
+            one.update(name=self.heading(title) if title and len(names) > 1 else min(names), videos=len(names), count=max(counts), same=len(counts) == 1)
+        return list(found.values())[:40]
 
     def size_of(self, paths):
         stamps = [self.store.one("SELECT stamp FROM videos WHERE path = ?", path) for path in paths]
@@ -2085,18 +2102,19 @@ class App:
         here = {path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND stamp != ''", title.id)}
         return [(path, entry) for path, entry in sorted(self.tracks(title.folder + "/").items()) if path in here]
 
-    def plan_trim(self, ident, gone, at=""):
-        """Leave out these tracks, by their names, now or the next time that the clock shows at."""
-        title, gone = self.title(ident), sorted(set(gone))
-        if not title or not gone:
+    def plan_trim(self, ident, gone, at="", extra=()):
+        """Leave out these tracks, by their names, now or the next time that the clock shows at. extra: zh and en, for the files next to the videos that go inside."""
+        title, gone, extra = self.title(ident), sorted(set(gone)), [one for one in ("zh", "en") if one in extra]
+        if not title or not gone and not extra:
             raise Unusable("there is nothing to remove")
         if self.store.one("SELECT 1 FROM trims WHERE title = ? AND state = 'run'", ident):
             raise Unusable("this title is being trimmed right now")
-        paths = [path for path, (_, tracks, _, fixed) in self.tracks_in(title) if any(trim.key(one) in gone and one["number"] not in fixed for one in tracks)]
+        beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file' AND ?, en = 'file' AND ? FROM videos WHERE title = ?", "zh" in extra, "en" in extra, ident)}
+        paths = [path for path, (_, tracks, _, fixed) in self.tracks_in(title) if any(beside.get(path, ())) or any(trim.key(one) in gone and one["number"] not in fixed for one in tracks)]
         if not paths:
             raise Unusable("no video has these tracks any more")
-        self.store.write("INSERT OR REPLACE INTO trims(title, gone, at, timed, state, paths, total) VALUES(?, ?, ?, ?, 'plan', ?, ?)",
-                         ident, json.dumps(gone), self.next_time(at) if at else time.time(), int(bool(at)), json.dumps(paths), len(paths))
+        self.store.write("INSERT OR REPLACE INTO trims(title, gone, at, timed, state, paths, total, extra) VALUES(?, ?, ?, ?, 'plan', ?, ?, ?)",
+                         ident, json.dumps(gone), self.next_time(at) if at else time.time(), int(bool(at)), json.dumps(paths), len(paths), json.dumps(extra))
         if at:
             self.choose_options({"trim_at": at})
         self.nudge()
@@ -2110,8 +2128,8 @@ class App:
         return when if when > time.time() else time.mktime((now.tm_year, now.tm_mon, now.tm_mday + 1, hours, minutes, 0, 0, 0, -1))
 
     def move_trim(self, ident, at):
-        """Another time for what is planned. Empty: now."""
-        self.store.write("UPDATE trims SET at = ?, timed = ? WHERE title = ? AND state = 'plan'", self.next_time(at) if at else time.time(), int(bool(at)), ident)
+        """Another time for what is planned, or didn't work before. Empty: now."""
+        self.store.write("UPDATE trims SET at = ?, timed = ?, state = 'plan', note = '' WHERE title = ? AND state IN ('plan', 'stuck')", self.next_time(at) if at else time.time(), int(bool(at)), ident)
         self.nudge()
 
     def cancel_trim(self, ident):
@@ -2349,32 +2367,39 @@ class App:
     def trim_step(self):
         """Hand the next video to its server when the one before it is done. One title after another."""
         self.store.write("DELETE FROM trims WHERE state = 'done' AND ended < ?", time.time() - 15)
-        row = self.store.one("SELECT title, gone, timed, state, paths, now FROM trims WHERE state = 'run'") or self.store.one(
-            "SELECT title, gone, timed, state, paths, now FROM trims WHERE state = 'plan' AND at <= ? ORDER BY timed, at, title LIMIT 1", time.time())
+        row = self.store.one("SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'run'") or self.store.one(
+            "SELECT title, gone, timed, state, paths, now, extra, failed FROM trims WHERE state = 'plan' AND at <= ? ORDER BY timed, at, title LIMIT 1", time.time())
         if not row or row[5]:
             return
-        ident, gone, timed, state, paths, _ = row
+        ident, gone, timed, state, paths, _, extra, failed = row
         title, paths = self.title(ident), json.loads(paths)
         if timed and self.someone_watches():
             return
+        if title and not paths and json.loads(failed):  # these can be tried again
+            self.store.write("UPDATE trims SET state = 'stuck', now = '', timed = 0, paths = failed, failed = '[]', total = ?, done = 0 WHERE title = ?", len(json.loads(failed)), ident)
+            return self.nudge()
         if not title or not paths:
             self.store.write("UPDATE trims SET state = 'done', now = '', ended = ? WHERE title = ?", time.time(), ident)
             return self.nudge()
         if self.connected(title.server):
             with self.store.together():
                 self.store.write("UPDATE trims SET state = 'run', now = ?, paths = ? WHERE title = ?", paths[0], json.dumps(paths[1:]), ident)
-                self.send(title.server, "trim", paths[0], gone=json.loads(gone))
+                self.send(title.server, "trim", paths[0], gone=json.loads(gone), add=json.loads(extra))
 
     def trim_result(self, server, path, message, title):
         """One video is done, or it was left alone, and then the user should know why."""
-        if message["ok"] and message.get("gone"):
-            self.event(server, path, f"Trimmed · {amount(message['gone'], 'track')} removed: {message['words']}", "ok")
+        if message["ok"] and (message.get("gone") or message.get("added")):
+            parts = [message["gone"] and f"{amount(message['gone'], 'track')} removed: {message['words']}", message.get("added") and "added: " + ", ".join(message["added"])]
+            self.event(server, path, "Trimmed · " + "; ".join(filter(None, parts)), "ok")
             self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
             if message["kind"] == "trimnew":
                 self.store.write("INSERT OR REPLACE INTO trimmed VALUES(?, ?, ?, ?)", server, path, time.time(), message["gone"])
         elif not message["ok"] and message["text"] != "stopped":
             self.event(server, path, "Not trimmed: " + message["text"], "bad")
         if message["kind"] == "trim":
+            row = self.store.one("SELECT failed FROM trims WHERE title = ? AND now = ?", title, path)
+            if row and not message["ok"]:
+                self.store.write("UPDATE trims SET failed = ?, note = ? WHERE title = ?", json.dumps([*json.loads(row[0]), path]), message["text"], title)
             self.store.write("UPDATE trims SET now = '', done = done + 1 WHERE title = ? AND now = ?", title, path)
 
     def was_trimmed(self, title):

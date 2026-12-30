@@ -28,6 +28,7 @@ IN_TITLE = (("es", r"latin|mexic|am[eé]rica", "Latin America"), ("es", r"spain|
 FORMATS = {"A_TRUEHD": "TrueHD", "A_MLP": "MLP", "A_DTS": "DTS", "A_EAC3": "DD+", "A_AC3": "DD", "A_AAC": "AAC", "A_FLAC": "FLAC", "A_OPUS": "Opus", "A_VORBIS": "Vorbis", "A_PCM": "PCM",
            "A_MPEG/L3": "MP3", "A_MPEG/L2": "MP2", "A_ALAC": "ALAC"}
 DESCRIBED = re.compile(r"descri|\bad\b", re.I)
+INSIDE = {"zh": ("zh-Hant-TW", "Chinese (Traditional)"), "en": ("en", "")}  # label and title of a subtitle file that is put into a video
 
 
 def base(code):
@@ -145,8 +146,8 @@ def places(path):
     return {track["properties"]["number"]: track["id"] for track in json.loads(result.stdout)["tracks"]}
 
 
-def arguments(path, target, tracks, gone, first):
-    """What mkvmerge has to do to write a video without some tracks."""
+def arguments(path, target, tracks, gone, first, added=()):
+    """What mkvmerge has to do to write a video without some tracks. added: (language, file) of subtitles that come after the others."""
     ids, found = places(path), ["--output", target]
     for kind, option, none in (("sound", "--audio-tracks", "--no-audio"), ("subtitle", "--subtitle-tracks", "--no-subtitles")):
         left = [str(ids[one["number"]]) for one in tracks if one["kind"] == kind and one["number"] not in gone]
@@ -155,8 +156,11 @@ def arguments(path, target, tracks, gone, first):
         for one in tracks:
             if one["kind"] == "sound" and one["number"] not in gone:
                 found += ["--default-track-flag", f"{ids[one['number']]}:{'yes' if one['number'] == first else 'no'}"]
-    found += ["--track-order", ",".join(f"0:{ids[one['number']]}" for one in tracks if one["number"] in ids and one["number"] not in gone)]
-    return [*found, path]
+    order = [f"0:{ids[one['number']]}" for one in tracks if one["number"] in ids and one["number"] not in gone] + [f"{n}:0" for n, _ in enumerate(added, 1)]
+    found += ["--track-order", ",".join(order), path]
+    for language, file in added:  # players shouldn't show it unless somebody picks it
+        found += ["--language", f"0:{INSIDE[language][0]}", "--track-name", f"0:{INSIDE[language][1]}", "--default-track-flag", "0:no", *(["--sub-charset", "0:UTF-8"] if file.endswith(".srt") else []), file]
+    return found
 
 
 def hashes(run, path, wanted):

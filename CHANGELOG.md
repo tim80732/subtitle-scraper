@@ -12,7 +12,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
     Chinese and English together. After checking the whole library you decide, one by one or with Fix all. It can be undone.
   - **Trim file tracks** leaves out sound and subtitles in languages you don't need, now or at a time you pick. English and Traditional Chinese stay,
     and you can keep any other track. The new file is compared with the original before it takes its place. New videos can be trimmed right after
-    the import (a setting, off at first).
+    the import (a setting, off at first). Subtitles in files next to the video are listed as well, and can be put into the video.
   Every sound track in the original language stays, whatever its format. Sonarr and, new, Radarr tell the app which language that is.
   - **Set sub delay** shows a subtitle earlier or later by the seconds you say.
 - **Uploaded subtitles**, a new tab in History: what you handed in, by title, with its size and a button to delete it. These files are tried again by

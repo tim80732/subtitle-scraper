@@ -438,7 +438,7 @@ function drawNow(data) {
     more: more && el('div', { className: 'facts' }, el('dl', {}, facts.map(([label, value]) => [el('dt', {}, label), el('dd', {}, value)])), rest.length > 0 && el('div', { className: 'acts' }, rest)) });
   }
   if (check) jobs.push({ kind: 'Timing check', ...checkJob(check) });
-  for (const one of data.trims.filter(trim => trim.state !== 'plan')) jobs.push({ kind: 'Trimming', ...trimJob(one) });
+  for (const one of data.trims.filter(trim => ['run', 'done'].includes(trim.state))) jobs.push({ kind: 'Trimming', ...trimJob(one) });
   const blocks = jobs.length ? jobs.map(jobBlock) : [el('div', { className: 'now' }, el('div', { className: 'name idle' }, 'Nothing running'), sub('New videos start by themselves'))];
   const looks = blocks.map(block => block.outerHTML.replace(/--part:\s*[\d.]+%/g, '').replace(/\d+%/g, '')).join('|');
   if (looks !== nowShown || !nowBox.childNodes.length) { nowShown = looks; fill(nowBox, blocks); return; }
@@ -466,18 +466,28 @@ const timePicker = (value, key, set) => el('span', { className: 'when' }, el('sp
   refresh(true);
 } }, [...new Set([...TIMES, value])].sort().map(time => el('option', { value: time, selected: time === value }, time))));
 const moveTrim = one => timePicker(one.time, 'at' + one.title, async at => { await call('api/trim/move', { title: one.title, at }); say(`Starts ${dayOf(at).toLowerCase()} at ${at}`); });
-const startTrim = one => button('Start now', does(async () => { await call('api/trim/move', { title: one.title, at: '' }); return 'It starts as soon as nothing else is being trimmed'; }), { key: 'start' + one.title, 'aria-label': `Start now: ${one.name}` });
-const cancelTrim = one => button(one.state === 'run' ? 'Stop' : 'Cancel', does(async () => { await call('api/trim/cancel', { title: one.title }); return one.done ? `Stopped. ${amount(one.done, 'video')} ${one.done === 1 ? 'was' : 'were'} already done` : 'Nothing was removed'; }),
+const startTrim = (one, name = 'Start now') => button(name, does(async () => { await call('api/trim/move', { title: one.title, at: '' }); return 'It starts as soon as nothing else is being trimmed'; }), { key: 'start' + one.title, 'aria-label': `${name}: ${one.name}` });
+const cancelTrim = one => button(one.state === 'run' ? 'Stop' : 'Cancel', does(async () => { await call('api/trim/cancel', { title: one.title }); return one.state === 'stuck' ? 'Taken off the list' : one.done ? `Stopped. ${amount(one.done, 'video')} ${one.done === 1 ? 'was' : 'were'} already done` : 'Nothing was removed'; }),
   { key: 'cancel' + one.title, 'aria-label': `${one.state === 'run' ? 'Stop' : 'Cancel'}: ${one.name}` });
 
-const trimAbout = one => (one.state === 'done' ? 'Trimmed' : one.waits ? 'Waits while someone is watching' : one.total > 1 ? `Video ${Math.min(one.total, one.done + 1)} of ${one.total}` : `${amount(one.count, 'track')} to remove`);
+// Remove 3 tracks, Add 1 track, Add 1 and remove 3 tracks
+const trimWork = (add, gone) => (add && gone ? `Add ${add} and remove ${amount(gone, 'track')}` : add ? `Add ${amount(add, 'track')}` : `Remove ${amount(gone, 'track')}`);
+const trimAbout = one => (one.state === 'done' ? 'Trimmed' : one.waits ? 'Waits while someone is watching' : one.total > 1 ? `Video ${Math.min(one.total, one.done + 1)} of ${one.total}` : one.add ? trimWork(one.add, one.count) : `${amount(one.count, 'track')} to remove`);
 const trimJob = one => ({ name: one.name, about: trimAbout(one), names: TRIMMING, at: one.state === 'done' ? 4 : Math.max(0, TRIM_STAGES.indexOf(one.stage)), percent: one.percent, id: one.title, act: one.state === 'run' && cancelTrim(one) });
 
 function drawPlanned(trims) {
-  const plans = trims.filter(one => one.state === 'plan');
+  const plans = trims.filter(one => ['plan', 'stuck'].includes(one.state));
   return plans.length > 0 && [el('h3', {}, 'Planned'), el('div', { className: 'rows' }, plans.map(one => el('div', { className: 'plans' }, el('div', { className: 'name' }, one.name),
-    sub(`${amount(one.count, 'track')} from ${amount(one.total, 'video')}`, `about ${one.minutes} min`, one.waits && 'waits while someone is watching'),
-    el('div', { className: 'plan' }, one.timed ? moveTrim(one) : tag('Up next'), one.timed && startTrim(one), cancelTrim(one)))))];
+    one.state === 'stuck' ? el('div', { className: 'sub wrong' }, `Not trimmed${one.total > 1 ? ` (${amount(one.total, 'video')})` : ''}: ${one.note}`)
+      : sub(one.add ? trimWork(one.add, one.count) : `${amount(one.count, 'track')} from ${amount(one.total, 'video')}`, `about ${one.minutes} min`, one.waits && 'waits while someone is watching'),
+    el('div', { className: 'plan' }, one.state === 'stuck' ? startTrim(one, 'Try again') : one.timed ? moveTrim(one) : tag('Up next'), one.timed && startTrim(one), cancelTrim(one)))))];
+}
+
+function drawFinished(finished) {
+  const few = 5, all = opened.has('allfinished'), time = at => (day(at) === 'Today' ? new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : day(at));
+  const about = one => [one.videos > 1 && amount(one.videos, 'episode'), one.count > 0 && `${one.same ? '' : 'up to '}${amount(one.count, 'track')} removed${one.videos > 1 ? ' from each' : ''}`, one.added.length > 0 && `${one.added.join(' and ')} added`].filter(Boolean).join(', ');
+  return finished.length > 0 && [el('h3', {}, 'Finished'), el('div', { className: 'rows' }, (all ? finished : finished.slice(0, few)).map(one => el('div', { className: 'pair' }, el('div', { className: 'grow' }, one.name, sub(large(about(one)))), el('time', {}, time(one.at)))),
+    finished.length > few && el('div', { className: 'line' }, button(all ? 'Show fewer' : 'Show older', () => { if (!opened.delete('allfinished')) opened.add('allfinished'); refresh(true); }, { className: 'plain', key: 'allfinished' })))];
 }
 
 function moveTrims(trims) {  // only the percentage changed, so everything else stays as it is
@@ -972,19 +982,21 @@ function drawDelay(data) {
 // --- trimming ---------------------------------------------------------------------------------
 const ticks = {}, asking = new Set();  // what the user changed in the lists but didn't start yet
 function drawTrimming(data) {
-  const { titles, found, options, origins, trims } = data, run = trims.find(one => one.state !== 'plan'), told = opened.has('trimhelp');
+  const { titles, found, options, origins, trims } = data, run = trims.find(one => one.state === 'run') || trims.find(one => one.state === 'done'), told = opened.has('trimhelp');
   return [toolTabs('#/trimming'), columns(
-    part('left', progressBox(run ? trimJob(run) : { name: 'Nothing running', about: 'Pick a title', names: TRIMMING }), drawPlanned(trims)),
+    part('left', progressBox(run ? trimJob(run) : { name: 'Nothing running', about: 'Pick a title', names: TRIMMING }), drawPlanned(trims), wide.matches && drawFinished(data.finished)),
     part('right', el('div', { className: 'head' }, el('h3', {}, 'Trim a movie or show'), el('button', { type: 'button', className: told ? 'info on' : 'info', key: 'trimhelp', 'aria-label': 'What this does', 'aria-expanded': String(told), onclick: () => { if (!opened.delete('trimhelp')) opened.add('trimhelp'); refresh(true); } }, 'i')),
       told && el('div', { className: 'tell' }, el('p', {}, "Takes out sound and subtitles you don't need. The original sound, English and Traditional Chinese stay, unless you change that for a title."),
         !origins && el('p', {}, "Sonarr and Radarr aren't connected yet, so the app doesn't know the original languages and leaves all sound alone. You can connect them in Settings.")),
       trimSearch.show(trimSearch.words() && (found.length ? some(found.map(title => drawTrim(title, options, 'find')), data.more) : el('div', { className: 'pair' }, sub('No .mkv in your library with that name.')))),
+      !wide.matches && drawFinished(data.finished),
       el('h3', {}, 'Whole library'), el('div', { className: 'rows titles' }, el('div', { className: 'pair' }, el('div', { className: 'grow' }, titles.length ? `${amount(titles.length, 'title')} with tracks to remove` : 'Nothing to remove')), titles.map(title => drawTrim(title, options, 'trim')))))];
 }
 
 function drawTrim(title, options, where) {
   const changes = ticks[title.id] || {}, all = title.tracks || [], { plan } = title, off = track => (track.key in changes ? changes[track.key] : track.off) && !track.fixed;
-  const gone = all.filter(off), left = all.filter(track => track.kind === 'sound' && !off(track)), changed = all.some(track => off(track) !== track.off), count = title.tracks && !plan ? gone.length : plan ? plan.count : title.count;
+  const gone = all.filter(off), left = all.filter(track => track.kind === 'sound' && !off(track)), beside = title.external || [], adds = beside.filter(one => changes[`add ${one.key}`]);
+  const changed = adds.length > 0 || all.some(track => off(track) !== track.off), count = plan ? plan.count + plan.add : title.tracks ? gone.length + adds.length : title.count;
   const set = change => { ticks[title.id] = change; asking.delete(title.id); refresh(true); };
   const line = track => {
     const last = track.kind === 'sound' && left.length === 1 && left[0] === track, name = track.kind === 'sound' ? track.name : [track.name, track.more].filter(Boolean).join(' ');
@@ -992,26 +1004,30 @@ function drawTrim(title, options, where) {
     return el('label', { className: 'track' }, el('span', {}, name, about && el('small', {}, about)),
       el('input', { type: 'checkbox', checked: !off(track), disabled: Boolean(plan || track.fixed || last), key: `tick${where}${title.id}${track.key}`, 'aria-label': `Keep ${name}`, onchange: event => set({ ...changes, [track.key]: !event.target.checked }) }));
   };
+  // an English file that goes inside takes the place of the track with sound descriptions
+  const sdh = 'subtitle: English (SDH)', add = (one, on) => { const { [sdh]: _, ...rest } = changes; set({ ...(one.key === 'en' ? rest : changes), [`add ${one.key}`]: on, ...(one.key === 'en' && on && all.some(track => track.key === sdh) ? { [sdh]: true } : {}) }); };
+  const outside = one => el('label', { className: 'track', title: 'A file next to the video. Tick it to put it into the video as well' }, el('span', {}, one.name, tag('External')),
+    el('input', { type: 'checkbox', checked: Boolean(changes[`add ${one.key}`]), disabled: Boolean(plan), key: `tick${where}${title.id}add${one.key}`, 'aria-label': `Put ${one.name} into the video`, onchange: event => add(one, event.target.checked) }));
   const heading = (name, first) => el('div', { className: 'track top' }, el('span', {}, name), first && el('span', {}, 'Keep'));
   // subtitles that are left out unless the user wants them are only listed when asked for
-  const beside = title.external || [], sounds = all.filter(track => track.kind === 'sound'), stay = all.filter(track => track.kind === 'subtitle' && !track.off), others = all.filter(track => track.kind === 'subtitle' && track.off);
+  const sounds = all.filter(track => track.kind === 'sound'), stay = all.filter(track => track.kind === 'subtitle' && !track.off), others = all.filter(track => track.kind === 'subtitle' && track.off);
   const kept = others.filter(track => !off(track)).length, unfold = `others${title.id}`, listed = opened.has(unfold);
   const rest = others.length > 0 && [el('div', { className: 'track rest' }, el('span', {}, kept === others.length ? `${others.length} other${kept === 1 ? '' : 's'} will be kept` : `${kept ? `${others.length - kept} of ${others.length}` : others.length} other${others.length === 1 ? '' : 's'} will be removed`),
     button(listed ? 'Hide' : 'Show', () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, { className: 'plain', key: where + unfold, 'aria-label': `${listed ? 'Hide' : 'Show'} the other subtitles` })), listed && others.map(line)];
-  const status = plan ? (plan.state === 'run' ? tag('Running', 'blue') : plan.state === 'done' ? tag('Trimmed', 'ok') : tag(plan.timed ? `${dayOf(plan.time)} ${plan.time}` : 'Up next')) : title.first ? tag(`Plays ${title.first}`, 'warn') : count ? amount(count, 'track') : title.unsure ? 'Your choice' : 'Nothing';
-  const start = (at, message) => does(async () => { await call('api/trim', { title: title.id, gone: gone.map(track => track.key), at }); asking.delete(title.id); delete ticks[title.id]; return message; });
+  const status = plan ? (plan.state === 'run' ? tag('Running', 'blue') : plan.state === 'done' ? tag('Trimmed', 'ok') : plan.state === 'stuck' ? tag('Not trimmed', 'bad') : tag(plan.timed ? `${dayOf(plan.time)} ${plan.time}` : 'Up next')) : title.first ? tag(`Plays ${title.first}`, 'warn') : count ? amount(count, 'track') : title.unsure ? 'Your choice' : 'Nothing';
+  const start = (at, message) => does(async () => { await call('api/trim', { title: title.id, gone: gone.map(track => track.key), add: adds.map(one => one.key), at }); asking.delete(title.id); delete ticks[title.id]; return message; });
   const videos = title.film ? '' : changed ? `Up to ${amount(title.videos, 'episode')}` : amount(title.touched, 'episode');
   let time = options.trim_at;
-  const foot = () => (plan ? el('div', { className: 'foot' }, sub(plan.state === 'plan' ? `${amount(plan.count, 'track')} will be removed. Cancel to change the list` : plan.state === 'run' ? `Removing ${amount(plan.count, 'track')} now` : 'Done'),
-    plan.state === 'plan' && plan.timed && [moveTrim(plan), startTrim(plan)], plan.state !== 'done' && cancelTrim(plan))
-    : asking.has(title.id) && gone.length ? el('div', { className: 'ask' }, el('p', {}, `Remove ${amount(gone.length, 'track')} from ${changed && title.videos > 1 ? `up to ${title.videos} videos` : amount(changed ? 1 : title.touched, 'video')}? It takes about ${title.minutes} min and can't be undone.`),
+  const foot = () => (plan ? el('div', { className: 'foot' }, sub(plan.state === 'plan' ? `Planned: ${trimWork(plan.add, plan.count).toLowerCase()}. Cancel to change the list` : plan.state === 'run' ? `Running: ${trimWork(plan.add, plan.count).toLowerCase()}` : plan.state === 'stuck' ? large(plan.note) : 'Done'),
+    plan.state === 'stuck' && startTrim(plan, 'Try again'), plan.state === 'plan' && plan.timed && [moveTrim(plan), startTrim(plan)], plan.state !== 'done' && cancelTrim(plan))
+    : asking.has(title.id) && gone.length + adds.length ? el('div', { className: 'ask' }, el('p', {}, `${trimWork(adds.length, gone.length)} ${adds.length ? 'in' : 'from'} ${changed && title.videos > 1 ? `up to ${title.videos} videos` : amount(changed ? 1 : title.touched, 'video')}? It takes about ${title.minutes} min and can't be undone.`),
       el('div', { className: 'plan' }, button('Back', () => { asking.delete(title.id); refresh(true); }, { key: 'askback' }), button('Start now', start('', 'It starts as soon as nothing else is being trimmed'), { key: 'asknow' }),
         el('span', { className: 'later' }, timePicker(time, 'askat', async at => { time = at; await call('api/settings', { trim_at: at }); }), button('Schedule', event => start(time, `Planned: ${dayOf(time).toLowerCase()} at ${time}`)(event), { className: 'main', key: 'asklater' }))))
-      : el('div', { className: 'foot' }, sub(!gone.length ? 'Nothing will be removed' : [videos, `about ${title.minutes} min`].filter(Boolean).join(', ')),
+      : el('div', { className: 'foot' }, sub(!gone.length && !adds.length ? 'Nothing will be removed' : [videos, `about ${title.minutes} min`].filter(Boolean).join(', ')),
         changed && button('Back to suggested', () => set({}), { className: 'plain', key: `suggested${where}${title.id}` }),
         title.first && button(`Only make ${title.next} the default`, does(async () => { await call('api/trim/first', { title: title.id }); return `${title.next} plays first now`; }), { key: `first${where}${title.id}` }),
-        button(gone.length ? `Remove ${amount(gone.length, 'track')}` : 'Remove', () => { asking.add(title.id); refresh(true); }, { disabled: !gone.length, key: `remove${where}${title.id}` })));
-  return foldable(where + title.id, { ...title, about: title.version }, status, () => title.tracks && [el('div', { className: 'halves' }, sounds.length > 0 && el('div', {}, heading('Sound', true), sounds.map(line)), beside.length + stay.length + others.length > 0 && el('div', {}, heading('Subtitles', stay.length + others.length > 0 && (!sounds.length || wide.matches || beside.length > 0)), beside.map(name => el('div', { className: 'track', title: 'A file next to the video. Trimming never touches it' }, el('span', {}, name), tag('External'))), stay.map(line), rest)), foot()]);
+        button(gone.length + adds.length ? trimWork(adds.length, gone.length) : 'Remove', () => { asking.add(title.id); refresh(true); }, { disabled: !gone.length && !adds.length, key: `remove${where}${title.id}` })));
+  return foldable(where + title.id, { ...title, about: title.version }, status, () => title.tracks && [el('div', { className: 'halves' }, sounds.length > 0 && el('div', {}, heading('Sound', true), sounds.map(line)), beside.length + stay.length + others.length > 0 && el('div', {}, heading('Subtitles', stay.length + others.length > 0 && (!sounds.length || wide.matches || beside.length > 0)), beside.map(outside), stay.map(line), rest)), foot()]);
 }
 
 // --- history ----------------------------------------------------------------------------------
@@ -1056,8 +1072,8 @@ function drawHistory(data) {
   for (const entry of data.labels.filter(one => one.state === 'done')) put(entry, 'label', [...entry.tracks.map(change), by(entry)], undo('api/undo', { path: entry.path, label: entry.id }, 'The old label is back'));
   const apart = name => { const found = /^(.*?),? (S\d+E\d+|\d+ episodes?)$/.exec(name); return { heading: found ? found[1] : name, episode: found ? found[2] : '' }; };
   for (const event of data.events.filter(one => SAVED.test(one.text))) put({ at: event.at, title: event.title, ...apart(event.name) }, 'built in', [event.text.split(' · ')[0]]);
-  const TRIMMED = /^Trimmed · (\d+ tracks?) removed: (.*)$/;
-  for (const event of data.events.filter(one => TRIMMED.test(one.text))) put({ at: event.at, title: event.title, ...apart(event.name) }, 'trimmed', [`Without ${TRIMMED.exec(event.text)[2]}`]);
+  const TRIMMED = /^Trimmed · (?:\d+ tracks? removed: (.*?))?(?:(?:; )?added: (.*))?$/;
+  for (const event of data.events.filter(one => TRIMMED.test(one.text))) put({ at: event.at, title: event.title, ...apart(event.name) }, 'trimmed', (([, gone, added]) => [gone && `Without ${gone}`, added && `${added} added`].filter(Boolean))(TRIMMED.exec(event.text)));
   const list = [...blocks.values()].sort((a, b) => b.at - a.at), few = 40, shown = opened.has('allhistory') ? list : list.slice(0, few), days = new Map();
   for (const block of shown) days.set(day(block.at), [...(days.get(day(block.at)) || []), block]);
   const time = at => new Date(at * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });

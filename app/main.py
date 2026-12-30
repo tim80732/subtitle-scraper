@@ -210,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Unusable(str(error)) from None
             return app.radarr.about()
         elif path == "/api/trim":
-            app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""))
+            app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""), [str(name) for name in given.get("add") or []])
         elif path == "/api/trim/move":
             app.move_trim(int(given["title"]), str(given.get("at") or ""))
         elif path == "/api/trim/cancel":
