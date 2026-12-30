@@ -54,7 +54,7 @@ DISC, DISC_SOURCES = re.compile(r"remux|blu-?ray|bd-?rip", re.I), ("4K藍光原�
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS titles(id INTEGER PRIMARY KEY, server TEXT, folder TEXT, season INTEGER, name TEXT, year INTEGER, imdb TEXT,
     state TEXT DEFAULT '', note TEXT DEFAULT '', seen TEXT DEFAULT '{}', again REAL DEFAULT 0, tries INTEGER DEFAULT 0, redo INTEGER DEFAULT 0,
-    offer TEXT DEFAULT '{}', searched INTEGER DEFAULT 0, hd TEXT DEFAULT '',
+    offer TEXT DEFAULT '{}', searched INTEGER DEFAULT 0, hd TEXT DEFAULT '', picked TEXT DEFAULT '[]',
     UNIQUE(server, folder, season));
 CREATE TABLE IF NOT EXISTS videos(server TEXT, path TEXT, title INTEGER, stamp TEXT, zh TEXT, en TEXT, problem TEXT, unsaved INTEGER, ask TEXT DEFAULT '',
     inside INTEGER DEFAULT 0, marks INTEGER DEFAULT 0, PRIMARY KEY(server, path));
@@ -77,8 +77,9 @@ CREATE TABLE IF NOT EXISTS checks(server TEXT, path TEXT, at REAL, state TEXT, o
 CREATE TABLE IF NOT EXISTS delays(server TEXT, path TEXT, at REAL, shift REAL, placed INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS checking(server TEXT, path TEXT, lib INTEGER DEFAULT 0, first INTEGER DEFAULT 0, since REAL DEFAULT 0, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS arrivals(server TEXT, path TEXT, at REAL, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS sent(address TEXT PRIMARY KEY, title INTEGER, at REAL);
 """
-Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched hd")
+Title = collections.namedtuple("Title", "id server folder season name year imdb state note seen again tries redo offer searched hd picked")
 Video = collections.namedtuple("Video", "path stamp zh problem")
 
 
@@ -232,7 +233,7 @@ class App:
         self.name, self.ai = name, ai
         self.radarr, self.tracks, self.stop_trim, self.watched = radarr, lambda folder="": {}, lambda path, kind="trim": None, (0, False)
         self.plex, self.plex_state, self.plex_matched, self.plex_later, self.playing, self.blocked = plex, "checking", (None, ""), 0, [], set()
-        self.plex_name, self.signing = "", None
+        self.plex_name, self.signing, self.helper, self.heard, self.extras = "", None, None, (0, {}), set()
         self.config, self.jellyfin, self.site, self.sonarr, self.hd = config, jellyfin, site, sonarr, hd
         self.downloads, self.files = os.path.join(config, "downloads"), os.path.join(config, "files")
         os.makedirs(self.downloads, exist_ok=True)
@@ -252,6 +253,8 @@ class App:
                 self.store.write("UPDATE titles SET searched = 1 WHERE note != '' OR seen != '{}' OR offer NOT IN ('', '{}') OR tries > 0 OR again > 0")
         if "hd" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN hd TEXT DEFAULT ''")
+        if "picked" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
+            self.store.write("ALTER TABLE titles ADD COLUMN picked TEXT DEFAULT '[]'")
         if "paths" not in [column[1] for column in self.store.read("PRAGMA table_info(runs)")]:
             self.store.write("ALTER TABLE runs ADD COLUMN paths TEXT DEFAULT '[]'")
         if "gone" not in [column[1] for column in self.store.read("PRAGMA table_info(drops)")]:
@@ -369,6 +372,8 @@ class App:
                     except Exception:  # one odd message must not block the ones after it
                         traceback.print_exc()
             self.store.set("received:" + body["engine"], received)
+        if body["messages"]:
+            self.heard = 0, {}
             if body["book"] == self.book and self.store.one("SELECT 1 FROM commands WHERE server = ? AND id <= ?", server, body["last"]):
                 self.store.write("DELETE FROM commands WHERE server = ? AND id <= ?", server, body["last"])
         before = self.servers.get(server, {})
@@ -474,7 +479,7 @@ class App:
             self.forget_check(server, path)
             self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
             self.tell(server, path)
-        elif not ok and not about.get("quick") and kind not in ("peek", "look", "undo", "remove", "first", "retime"):  # those were answered on the page
+        elif not ok and not about.get("quick") and (about.get("alone") or kind not in ("peek", "look", "undo", "remove", "first", "retime")):  # those were answered on the page
             self.event(server, path, message["text"], "bad")
 
     def restamp(self, server, path, was, now):
@@ -594,9 +599,10 @@ class App:
 
     def wanted(self, title):
         """Videos of a title that need Chinese, have a Chinese file with a problem, or should get another one (redo)."""
-        rows = self.store.read("SELECT path, v.stamp, zh, problem FROM videos v JOIN titles t ON t.id = v.title WHERE t.id = ? AND v.stamp != '' "
+        rows = self.store.read("SELECT path, v.stamp, zh, problem, picked FROM videos v JOIN titles t ON t.id = v.title WHERE t.id = ? AND v.stamp != '' "
                                "AND (zh = '' OR zh = 'file' AND problem != '' OR redo) ORDER BY path", title)
-        return [Video(*row) for row in rows]
+        picked = set(json.loads(rows[0][4])) if rows else ()  # the episodes that should get another one, or none for all of them
+        return [Video(*row[:4]) for row in rows if not picked or row[0] in picked or row[2] == "" or row[2] == "file" and row[3]]
 
     def add_task(self, title, kind, ref="", after=0):
         with self.store.together():
@@ -631,16 +637,19 @@ class App:
             self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state IN ('skipped', 'none')", ident)
             self.add_task(ident, "online", after=-1)
 
-    def redo(self, title):
-        """The user wants another subtitle than the one that is there. Nothing is replaced until they choose one."""
-        self.store.write("UPDATE titles SET redo = 1, seen = '{}' WHERE id = ?", title)
+    def redo(self, title, paths=()):
+        """The user wants another subtitle than the one that is there, for these videos or all. Nothing is replaced until they choose one."""
+        self.store.write("UPDATE titles SET redo = 1, seen = '{}', picked = ? WHERE id = ?", json.dumps(sorted(paths)), title)
         self.search([title])
 
-    def find_again(self, ident):
-        """Look for a subtitle for any title. If it has Chinese already, that stays until the user chooses another one."""
+    def find_again(self, ident, paths=()):
+        """Look for a subtitle for any title, or for some of its episodes. If there is Chinese already, that stays until the user chooses another one."""
         if not self.title(ident):
             raise Unusable("that title isn't there any more")
-        if self.wanted(ident):
+        have = {path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND zh != '' AND problem = '' AND stamp != ''", ident)} & set(paths)
+        if have:
+            self.redo(ident, have)
+        elif self.wanted(ident):
             self.search([ident])
         else:
             self.redo(ident)
@@ -1676,7 +1685,7 @@ class App:
         unpack(raw, os.path.join(self.downloads, folder), name)
         self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
         if not self.wanted(title):  # it has Chinese, which stays until the user chooses this one
-            self.store.write("UPDATE titles SET redo = 1 WHERE id = ?", title)
+            self.store.write("UPDATE titles SET redo = 1, picked = CASE WHEN redo THEN picked ELSE '[]' END WHERE id = ?", title)
         self.add_task(title, "upload", json.dumps({"folder": folder, "name": name}))
 
     def chosen(self, ident, path):
@@ -1871,10 +1880,14 @@ class App:
                   read("SELECT server, path, problem FROM videos WHERE stamp = '' ORDER BY path LIMIT 20")]
         unsaved, paused = dict(read("SELECT server, count(*) FROM videos WHERE unsaved > 0 GROUP BY server")), self.store.setting("paused", [])
         # what the user skipped isn't missing
-        films, ready, episodes, done = self.store.one(
-            "SELECT sum(film), sum(film AND good), sum(NOT film), sum(NOT film AND good) FROM (SELECT v.path LIKE 'movies/%' film, v.zh IN ('file', 'inside') good, t.state "
-            "FROM videos v JOIN titles t ON t.id = v.title) WHERE good OR state != 'skipped'")
-        return {"have": {"films": films or 0, "films_done": ready or 0, "episodes": episodes or 0, "episodes_done": done or 0},
+        have, skipped = collections.Counter(), {ident for ident, in read("SELECT id FROM titles WHERE state = 'skipped'")}
+        for ident, videos in self.troubles().items():
+            for path, why in videos.items():
+                if not (why and ident in skipped):
+                    kind = "films" if path.startswith("movies/") else "episodes"
+                    have.update([kind] if why else [kind, kind + "_done"])
+        sounds = collections.Counter(ident for ident, path in read("SELECT title, path FROM videos") if path in self.sounds() and ident not in skipped)
+        return {"have": {name: have[name] for name in ("films", "films_done", "episodes", "episodes_done")}, "sounds": dict(sounds),
                 "counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
                 "name": self.name,
                 "library": [{"working": self.connected(name), "paused": name in paused,
@@ -1883,7 +1896,7 @@ class App:
                             for name, info in sorted(self.servers.items())],
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
-                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "options": self.options(),
+                "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "agent": self.helper.about() if self.helper else None, "sent": dict(read("SELECT address, at FROM sent")), "options": self.options(),
                 "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def latest(self, most):
@@ -2040,12 +2053,12 @@ class App:
         now = {**self.store.setting("origins", {}), **self.sonarr.origins, **(self.radarr.origins if self.radarr else {})}
         return self.store.set("origins", now)
 
-    def trimming(self, more=(), words=""):
-        """What the page shows about tracks that can go. more: the titles whose tracks are listed one by one. words: also find titles by name, whether anything can go or not."""
+    def trimming(self, more=(), words="", only=None, paths=()):
+        """What the page shows about tracks that can go. more: the titles whose tracks are listed one by one. words: also find titles by name, whether anything can go or not. only: just this title, and of it only these paths, if there are any."""
         want, looked = plain(words), []
         rows, groups, planned = {path: title for title, path in self.store.read("SELECT title, path FROM videos")}, collections.defaultdict(dict), {row["title"]: row for row in self.trims()}
-        for path, entry in self.tracks().items():
-            if path in rows and entry[1]:
+        for path, entry in (self.tracks(self.title(only).folder + "/") if only else self.tracks()).items():
+            if path in rows and entry[1] and (not only or rows[path] == only and (not paths or path in paths)):
                 groups[rows[path]][path] = entry
         found, known = [], self.origins()
         for ident, videos in groups.items():
@@ -2068,12 +2081,12 @@ class App:
             unsure = title.folder not in known and len(languages) > 1
             counts = [len(trim.chosen(tracks, {key for key, name in names.items() if name["off"]}, fixed)) for _, tracks, _, fixed in videos.values()]
             count, even = max(counts), len({one for one in counts if one}) < 2  # tracks with the same name are more than one
-            listed_, asked = count or unsure or ident in planned, bool(want) and want in plain(self.heading(title))
+            listed_, asked = count or unsure or ident in planned, bool(only) or bool(want) and want in plain(self.heading(title))
             if listed_ or asked:
                 entry = {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "videos": len(videos), "touched": touched, "count": count, "even": even, **dict(zip(("first", "next"), first.most_common(1)[0][0] if first else ("", ""))),
                          "unsure": unsure, "minutes": self.minutes(size, touched), "plan": planned.get(ident)}
                 if ident in more:
-                    beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file', en = 'file' FROM videos WHERE title = ?", ident)}
+                    beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file', en = 'file' FROM videos WHERE title = ?", ident) if not paths or path in paths}
                     chinese, english = (any(one[n] for one in beside.values()) for n in (0, 1))
                     # so that the page can count for any choice: how many tracks of each name a video has, and how many videos are alike
                     alike = collections.Counter((tuple(sorted(collections.Counter(trim.key(one) for one in tracks if one["kind"] in ("sound", "subtitle") and one["number"] not in fixed).items())),
@@ -2128,15 +2141,15 @@ class App:
         here = {path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND stamp != ''", title.id)}
         return [(path, entry) for path, entry in sorted(self.tracks(title.folder + "/").items()) if path in here]
 
-    def plan_trim(self, ident, gone, at="", extra=()):
-        """Leave out these tracks, by their names, now or the next time that the clock shows at. extra: zh and en, for the files next to the videos that go inside."""
+    def plan_trim(self, ident, gone, at="", extra=(), some=()):
+        """Leave out these tracks, by their names, now or the next time that the clock shows at. some: only from these videos. extra: zh and en, for the files next to the videos that go inside."""
         title, gone, extra = self.title(ident), sorted(set(gone)), [one for one in ("zh", "en") if one in extra]
         if not title or not gone and not extra:
             raise Unusable("there is nothing to remove")
         if self.store.one("SELECT 1 FROM trims WHERE title = ? AND state = 'run'", ident):
             raise Unusable("this title is being trimmed right now")
         beside = {path: (zh, en) for path, zh, en in self.store.read("SELECT path, zh = 'file' AND ?, en = 'file' AND ? FROM videos WHERE title = ?", "zh" in extra, "en" in extra, ident)}
-        counts = {path: len(trim.chosen(tracks, set(gone), fixed, bool(beside.get(path, (0, 0))[1]))) for path, (_, tracks, _, fixed) in self.tracks_in(title)}
+        counts = {path: len(trim.chosen(tracks, set(gone), fixed, bool(beside.get(path, (0, 0))[1]))) for path, (_, tracks, _, fixed) in self.tracks_in(title) if not some or path in some}
         paths = [path for path, count in counts.items() if count or any(beside.get(path, ()))]
         if not paths:
             raise Unusable("no video has these tracks any more")
@@ -2177,9 +2190,10 @@ class App:
         self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
         self.store.write("DELETE FROM checks WHERE server = ? AND path = ?", server, path)
 
-    def check_timing(self, title=None, path=None):
-        """See whether Chinese files go with what is said: one video, a title, or the whole library. What the user picks comes before the library."""
+    def check_timing(self, title=None, path=None, some=()):
+        """See whether Chinese files go with what is said: one video, a title or some of its episodes, or the whole library. What the user picks comes before the library."""
         rows = self.store.read("SELECT server, path FROM videos WHERE zh = 'file' AND stamp != '' AND (? IS NULL OR title = ?) AND (? IS NULL OR path = ?) ORDER BY path", title, title, path, path)
+        rows = [row for row in rows if not some or row[1] in some]
         if not rows:
             raise Unusable("there is no Chinese file to check")
         whole = title is None and path is None
@@ -2267,8 +2281,8 @@ class App:
             self.swept()
         if row[1]:
             self.store.set("checked", {"path": path, "at": time.time()})
-            if message.get("state") == "off":  # the user picked this one, so it is corrected right away
-                self.send_fix(server, path)
+        if message["ok"] and message.get("state") == "off":  # it can be undone in the history
+            self.send_fix(server, path)
         self.nudge()
 
     def fix_timing(self, server, path):
@@ -2277,7 +2291,7 @@ class App:
 
     def send_fix(self, server, path):
         """The same without waiting for it."""
-        self.send(server, "retime", path, **self.found_for(server, path))
+        self.send(server, "retime", path, about={"alone": True}, **self.found_for(server, path))
 
     def fix_all(self):
         """Correct everything that is clearly off after checking the whole library. Returns how many that are."""
@@ -2295,13 +2309,18 @@ class App:
 
     def set_delay(self, server, path, shift):
         """Show the Chinese subtitle this many seconds later, or earlier if it is below zero, because the user saw that it is off."""
+        change = self.delay(shift)
+        if not self.store.one("SELECT 1 FROM videos WHERE server = ? AND path = ? AND zh = 'file'", server, path):
+            raise Unusable("there is no Chinese file to move")
+        self.ask(server, "retime", path, **change)
+
+    @staticmethod
+    def delay(shift):
+        """What the engine has to know to move a subtitle by this many seconds."""
         shift = round(shift, 2)
         if not 0.05 <= abs(shift) <= 600:
             raise Unusable("choose a delay between 0.1 and 600 seconds")
-        if not self.store.one("SELECT 1 FROM videos WHERE server = ? AND path = ? AND zh = 'file'", server, path):
-            raise Unusable("there is no Chinese file to move")
-        change = {"speed": 1.0, "shift": shift, "jumps": []}
-        self.ask(server, "retime", path, change=change, why="delay set", words=f"{abs(shift):.1f} s {'later' if shift > 0 else 'earlier'}", about={"delay": shift})
+        return {"change": {"speed": 1.0, "shift": shift, "jumps": []}, "why": "delay set", "words": f"{abs(shift):.1f} s {'later' if shift > 0 else 'earlier'}", "about": {"delay": shift}}
 
     def undo_delay(self, server, path):
         row = self.store.one("SELECT placed FROM delays WHERE server = ? AND path = ?", server, path)
@@ -2334,11 +2353,10 @@ class App:
             card = {"name": self.spot(last["path"]), "state": "done"}
         return card
 
-    def timing(self, words=""):
-        """What the page shows about the timing of the files in the library."""
-        card, clock_, sweep = self.check_card(), time.time(), self.store.setting("sweep", {})
+    def checked(self, title=None):
+        """({path: what the last check found}, a function that tells it in words) for the Chinese files of a title or the whole library."""
         checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "why": json.loads(body).get("why", "")} for path, state, off, way, lib, at, body in
-                  self.store.read("SELECT c.path, c.state, c.off, c.way, c.lib, c.at, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.zh = 'file'")}
+                  self.store.read("SELECT c.path, c.state, c.off, c.way, c.lib, c.at, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.zh = 'file' AND (? IS NULL OR v.title = ?)", title, title)}
         waiting = {path: "now" if since else "waiting" if first else "" for path, since, first in self.store.read("SELECT path, since, first FROM checking")}
 
         def told(path):
@@ -2346,6 +2364,112 @@ class App:
             state = waiting.get(path) or found.get("state", "")
             text = {"off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": f"Fixed, was {found.get('off', 0):.1f} s {found.get('way')}", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
             return {"path": path, "name": self.spot(path), "state": state, "words": text.get("off" if state == "slight" else state, "")}
+        return checks, told
+
+    # --- the library page -----------------------------------------------------------------------
+    def sounds(self):
+        """{path: (the sound that starts now, the one that should)} of the videos that start with a sound nobody asked for."""
+        if time.monotonic() - self.heard[0] > 60 or not self.heard[0]:
+            known, found = self.origins(), {}
+            folders = {path: folder for path, folder in self.store.read("SELECT v.path, t.folder FROM videos v JOIN titles t ON t.id = v.title")}
+            self.extras = {path for path, (_, _, gone, _) in self.tracks().items() if gone}
+            for path, (_, tracks, gone, _) in self.tracks().items():
+                now = trim.plays_first(tracks)
+                if now and now["number"] in gone and path in folders:
+                    after = trim.first_after(tracks, gone, known.get(folders[path], ""))
+                    found[path] = now["name"], next((one["name"] for one in tracks if one["number"] == after), "")
+            self.heard = time.monotonic(), found
+        return self.heard[1]
+
+    def troubles(self, title=None):
+        """{title: {path: what isn't right about a video, in words}} with an empty list for a clean one. Tracks that could go are no trouble."""
+        sounds, found = self.sounds(), collections.defaultdict(dict)
+        off = {path: f"Out of sync, {shift:.1f} s {way}" for path, shift, way in self.store.read("SELECT path, off, way FROM checks WHERE state = 'off'")}
+        for ident, path, stamp, zh, problem in self.store.read("SELECT title, path, stamp, zh, problem FROM videos WHERE ? IS NULL OR title = ? ORDER BY path", title, title):
+            found[ident][path] = [f"Can't be read: {problem}"] if not stamp else list(filter(None, (
+                path in sounds and f"{sounds[path][0]} is set as default", "No Chinese subtitle" if zh == "" else problem or zh == "check" and "Not clear which Chinese it is", zh == "file" and off.get(path))))
+        return found
+
+    def shelf(self):
+        """Every title of the library in a line, for the list on the page."""
+        troubles, sounds, rows = self.troubles(), self.sounds(), []
+        marks = dict(self.store.read("SELECT title, sum(marks) FROM videos GROUP BY title"))
+        for row in self.store.read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
+            title = Title(*row)
+            videos = troubles.get(title.id)
+            if videos:
+                bad = [why for why in videos.values() if why]
+                kinds = collections.Counter(why[0] for why in bad)
+                rows.append({"id": title.id, "name": self.heading(title), "version": self.version_of(title.id), "film": title.season < 0, "total": len(videos), "bad": len(bad), "why": kinds.most_common(1)[0][0] if len(kinds) == 1 else "",
+                             "skipped": title.state == "skipped", "sound": next((sounds[path][0] for path in videos if path in sounds), ""), "sounds": sum(path in sounds for path in videos),
+                             "extra": any(path in self.extras for path in videos), "marks": marks.get(title.id) or 0})
+        return {"titles": rows}
+
+    def steps(self, ident, paths=()):
+        """One title with its episodes and what can be done with them. paths: the ones that the user picked, or none for all."""
+        title = self.title(ident)
+        if not title:
+            raise Unusable("that title isn't there any more")
+        _, told = self.checked(ident)
+        rows = {path: (zh, stamp) for path, zh, stamp in self.store.read("SELECT path, zh, stamp FROM videos WHERE title = ?", ident)}
+        some = {path for path in paths if path in rows}
+        tracks = next(iter(self.trimming({ident}, only=ident, paths=some)["found"]), None)
+        return {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "skipped": title.state == "skipped", "redo": bool(title.redo),
+                "marks": self.store.one("SELECT coalesce(sum(marks), 0) FROM videos WHERE title = ?", ident)[0],
+                "busy": bool(self.working and self.working["id"] == ident) or bool(self.store.one("SELECT 1 FROM tasks WHERE title = ? AND after <= ?", ident, time.time() + SETTLE)),
+                "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"),
+                              "timing": told(path)} for path, why in self.troubles(ident)[ident].items()],
+                "tracks": tracks, "trim_at": self.options()["trim_at"], "origins": bool(self.origins())}
+
+    def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0):
+        """Do what the user ticked for a title or some of its episodes. shift: show the Chinese this many seconds later instead of having it checked. What can be refused comes first, so that it is all or nothing."""
+        title = self.title(ident)
+        if not title:
+            raise Unusable("that title isn't there any more")
+        files = [path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND zh = 'file' AND stamp != ''", ident) if not paths or path in paths]
+        if not (gone or extra or find or fix or shift):
+            raise Unusable("nothing was picked")
+        if shift and (fix or find):
+            raise Unusable("choose either a delay, or let the app do it")
+        if shift and not files:
+            raise Unusable("there is no Chinese file to move")
+        if fix and not files and not find:  # a subtitle that is found gets the right timing anyway
+            raise Unusable("there is no Chinese file to check")
+        change = shift and self.delay(shift)
+        if gone or extra:
+            self.plan_trim(ident, gone, at, extra, paths)
+        for path in files if shift else ():
+            self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}})
+        if fix and files:
+            self.check_timing(ident, None, files)
+        if find:
+            self.find_again(ident, paths)
+
+    # --- the user's agent -----------------------------------------------------------------------
+    def hand_over(self, ident, address):
+        """Send one of the links that this title needs a person for to the user's agent."""
+        if not self.helper or not self.helper.address:
+            raise Unusable("no agent is connected. You can add one in Settings")
+        item = next((one for one in self.pending()["items"] if one["id"] == ident), None)
+        link = next((one for one in item["links"] + item["others"] if one["url"] == address), None) if item else None
+        if not link:
+            raise Unusable("that link isn't there any more")
+        title = self.title(ident)
+        try:
+            self.helper.hand_over({"title": self.heading(title), "episodes": "the movie" if title.season < 0 else link["for"] or ", ".join(item["missing"]), "downloadlink": address, "version": self.version_of(ident)})
+        except ValueError as error:
+            raise Unusable(str(error)) from None
+        self.store.write("INSERT OR REPLACE INTO sent VALUES(?, ?, ?)", address, ident, time.time())
+        self.nudge()
+
+    def use_helper(self, name, address, key, prompt):
+        self.helper.use(name, address, key, prompt)
+        self.store.set("agent", {"name": self.helper.name, "address": self.helper.address, "prompt": self.helper.prompt})
+
+    def timing(self, words=""):
+        """What the page shows about the timing of the files in the library."""
+        card, clock_, sweep = self.check_card(), time.time(), self.store.setting("sweep", {})
+        checks, told = self.checked()
         rows = [told(path) for path, found in sorted(checks.items(), key=lambda one: one[1]["at"]) if found["lib"] and (found["state"] == "off" or found["state"] == "fixed" and clock_ - found["at"] < 600)]
         titles, want = [], plain(words)
         for row in self.store.read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season") if want else ():
@@ -2360,15 +2484,23 @@ class App:
         return {"now": card, "delays": delays, "rows": rows, "library": {"running": bool(sweep.get("running")), "at": sweep.get("at", 0), "done": sweep.get("done", 0), "total": sweep.get("total", 0)},
                 "titles": titles[:20], "more": max(0, len(titles) - 20)}
 
-    def play_first(self, ident):
-        """Make the original sound of a title the one that players start with."""
+    def play_first(self, ident, some=()):
+        """Make the original sound of a title, or of these videos, the one that players start with."""
         title, count = self.title(ident), 0
         for path, (_, tracks, gone, _) in self.tracks_in(title):
             now = trim.plays_first(tracks)
-            if now and now["number"] in gone:
+            if now and now["number"] in gone and (not some or path in some):
                 self.ask(title.server, "first", path)
                 count += 1
         return count
+
+    def play_first_everywhere(self):
+        """The same for the whole library, without waiting for it. Returns how many videos that are."""
+        found = [(self.title(ident), path) for ident, path in self.store.read("SELECT title, path FROM videos WHERE stamp != '' ORDER BY path") if path in self.sounds()]
+        for title, path in found:
+            if title.state != "skipped":
+                self.send(title.server, "first", path, about={"alone": True})
+        return len(found)
 
     def someone_watches(self):
         """Asked at most every half minute. Without Jellyfin and Plex nobody can tell, so nothing waits."""
@@ -2490,6 +2622,7 @@ class App:
     def tidy(self):
         """Forget downloads and messages that nobody needs any more. Those of the last day stay, as the user may want another one after all."""
         self.store.write("DELETE FROM given WHERE title NOT IN (SELECT title FROM videos)")
+        self.store.write("DELETE FROM sent WHERE at < ?", time.time() - 90 * 86400)
         old = time.time() - UNUSED
         self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
                          "AND title NOT IN (SELECT id FROM titles WHERE redo OR state = 'saving') AND title NOT IN (SELECT title FROM runs WHERE ended = 0 OR ended > ?)", old)

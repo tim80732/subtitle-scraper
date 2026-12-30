@@ -15,6 +15,7 @@ from ai import AI
 from app import App
 from downloads import BIGGEST, Unusable
 from engine import Engine
+from helper import Agent
 from jellyfin import Jellyfin
 from plex import Plex
 from r3sub import R3sub
@@ -140,6 +141,10 @@ class Handler(BaseHTTPRequestHandler):
             return app.drop_result(int(query["id"]))
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
+        if path == "/api/titles":
+            return app.shelf()
+        if path == "/api/steps":
+            return app.steps(int(query["id"]), json.loads(query.get("paths", "[]")))
         if path == "/api/trimming":
             return app.trimming({int(ident) for ident in query.get("open", "").split(",") if ident}, query.get("q", "")[:100])
         if path == "/api/timing":
@@ -228,12 +233,23 @@ class Handler(BaseHTTPRequestHandler):
             return app.radarr.about()
         elif path == "/api/trim":
             app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""), [str(name) for name in given.get("add") or []])
+        elif path == "/api/begin":
+            app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
+                      str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0))
+        elif path == "/api/agent":
+            try:
+                app.use_helper(str(given["name"]), str(given["address"]), str(given.get("key", "")), str(given["prompt"]))
+            except ValueError as error:
+                raise Unusable(str(error)) from None
+            return app.helper.about()
+        elif path == "/api/agent/send":
+            app.hand_over(int(given["title"]), str(given["link"]))
         elif path == "/api/trim/move":
             app.move_trim(int(given["title"]), str(given.get("at") or ""))
         elif path == "/api/trim/cancel":
             app.cancel_trim(int(given["title"]))
         elif path == "/api/trim/first":
-            return {"videos": app.play_first(int(given["title"]))}
+            return {"videos": app.play_first(int(given["title"]), [str(one) for one in given.get("paths") or []]) if given.get("title") else app.play_first_everywhere()}
         elif path == "/api/timing/check":
             return {"videos": app.check_timing(int(given["title"]) if given.get("title") else None, str(given["path"]) if given.get("path") else None)}
         elif path == "/api/timing/stop":
@@ -317,6 +333,8 @@ def main():
     app = App(SERVER, CONFIG, Jellyfin(os.environ.get("JELLYFIN", ""), os.path.join(CONFIG, "jellyfin.key")), R3sub(solver=os.environ.get("FLARESOLVERR", "")), ai,
               Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD(), Radarr("", os.path.join(CONFIG, "radarr.key")), Plex("", os.path.join(CONFIG, "plex.key")))
     app.sonarr.address, app.radarr.address = app.store.setting("sonarr", ""), app.store.setting("radarr", "")
+    saved = app.store.setting("agent", {})
+    app.helper = Agent(os.path.join(CONFIG, "agent.key"), saved.get("name", ""), saved.get("address", ""), saved.get("prompt", ""))
     app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     saved = app.store.setting("jellyfin")
     if saved is not None:
