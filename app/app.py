@@ -36,6 +36,7 @@ HD_PAGES = 3                # pages with results that are read on SubHD while no
 HD_LOOKS = 10               # pages of single subtitles that are read for one title on SubHD, to see which files they have
 HD_LATER = 6 * 3600         # seconds after which SubHD is asked again if it couldn't be
 GUESSES = 20                # films that a dropped file without a telling name is compared with
+UNUSED = 86400              # seconds after which what the app downloaded itself is deleted, once nobody needs it any more
 WATCHED = 30                # seconds between questions to Jellyfin whether someone is watching
 GONE = 120                  # seconds without a word after which a server counts as not connected
 SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Apple TV", "NF": "Netflix", "HULU": "Hulu", "PCOK": "Peacock", "PMTP": "Paramount+",
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS trims(title INTEGER PRIMARY KEY, gone TEXT, at REAL, 
 CREATE TABLE IF NOT EXISTS trimmed(server TEXT, path TEXT, at REAL, count INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS checks(server TEXT, path TEXT, at REAL, state TEXT, off REAL DEFAULT 0, way TEXT DEFAULT '', body TEXT DEFAULT '{}', file TEXT DEFAULT '', lib INTEGER DEFAULT 0,
     placed INTEGER DEFAULT 0, PRIMARY KEY(server, path));
+CREATE TABLE IF NOT EXISTS delays(server TEXT, path TEXT, at REAL, shift REAL, placed INTEGER, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS checking(server TEXT, path TEXT, lib INTEGER DEFAULT 0, first INTEGER DEFAULT 0, since REAL DEFAULT 0, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS arrivals(server TEXT, path TEXT, at REAL, PRIMARY KEY(server, path));
 """
@@ -260,7 +262,7 @@ class App:
                 self.store.set("given", True)
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
-        self.failed, self.ticks = set(), 0
+        self.failed, self.ticks, self.sizes = set(), 0, {}
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
         self.matched = None, ""  # how many videos Jellyfin has in its media folder, and the path of one
         if not self.store.setting("runs"):  # what was added before the stages were remembered
@@ -432,10 +434,16 @@ class App:
             self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         elif kind == "check":
             self.check_result(server, path, message)
+        elif kind == "retime" and ok and "delay" in about:
+            self.forget_check(server, path)
+            self.store.write("INSERT OR REPLACE INTO delays VALUES(?, ?, ?, ?, ?)", server, path, time.time(), about["delay"], message["placed"])
+            self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         elif kind == "retime" and ok:
+            self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
             self.store.write("UPDATE checks SET state = 'fixed', at = ?, file = ?, placed = ? WHERE server = ? AND path = ?", time.time(), message["file"], message["placed"], server, path)
             self.store.write("INSERT OR REPLACE INTO refresh VALUES(?, ?, ?)", server, path, time.time())
         elif kind == "remove" and ok:
+            self.store.write("DELETE FROM delays WHERE server = ? AND path = ? AND placed = ?", server, path, message.get("placed", 0))
             row = self.store.one("SELECT off, body FROM checks WHERE server = ? AND path = ? AND state = 'fixed' AND placed = ?", server, path, message.get("placed", 0))
             if row:  # its timing is as wrong again as it was
                 self.store.write("UPDATE checks SET state = ?, file = ?, placed = 0 WHERE server = ? AND path = ?", "off" if row[0] > OUT else "slight", json.loads(row[1])["file"], server, path)
@@ -519,8 +527,13 @@ class App:
 
     def arrived(self, title):
         """A new video has no Chinese: try what the user handed in for this title before, search now, and a few times more in the next two weeks."""
-        for folder, name in self.store.read("SELECT folder, name FROM given WHERE title = ? ORDER BY at DESC", title):
-            if self.unpacked(folder):
+        found = self.title(title)
+        episodes = {episode_of(v.path.rsplit("/", 1)[-1]) for v in self.wanted(title)} if found.season >= 0 else set()
+        for folder, name, own in self.store.read("SELECT g.folder, g.name, max(t.id = ?) FROM given g JOIN titles t ON t.id = g.title WHERE t.server = ? AND t.folder = ? GROUP BY g.folder ORDER BY g.at DESC",
+                                                 title, found.server, found.folder):
+            # a pack for another season counts if the names in it tell that it has this one as well
+            inside = {episode_of(f["name"], found.season if own else None) for f in self.unpacked(folder) or []} if found.season >= 0 else {None} if self.unpacked(folder) else set()
+            if inside & episodes or own and None in inside:
                 self.add_task(title, "upload", json.dumps({"folder": folder, "name": name}), after=time.time() + SETTLE / 4)
         if self.options()["search_new"]:
             self.store.write("UPDATE titles SET state = '', tries = 0, again = ? WHERE id = ?", time.time() + AGAIN[0] * 86400, title)
@@ -1727,6 +1740,48 @@ class App:
             raise Unusable(answer["text"])
         return answer
 
+    # --- what the user handed in ----------------------------------------------------------------
+    def stored(self, folder):
+        """(bytes, episodes) of one upload. It never changes, so it is looked at once."""
+        if folder not in self.sizes:
+            place = os.path.join(self.downloads, folder)
+            size = sum(os.path.getsize(os.path.join(place, name)) for name in os.listdir(place)) if os.path.isdir(place) else 0
+            self.sizes[folder] = size, {episode_of(f["name"]) for f in self.unpacked(folder) or []} - {None}
+        return self.sizes[folder]
+
+    def uploads(self):
+        """The subtitles that the user handed in, those for one film or show together."""
+        shows = {}
+        for folder, at, server, place, season, name in self.store.read("SELECT g.folder, g.at, t.server, t.folder, t.season, t.name FROM given g JOIN titles t ON t.id = g.title"):
+            show = shows.setdefault((server, place), {"folder": place, "name": name, "at": 0, "files": {}, "seasons": set()})
+            show["at"] = max(show["at"], at)
+            show["files"][folder], inside = self.stored(folder)
+            if season >= 0:
+                show["seasons"] |= {season, *(number for number, _ in inside)}
+        have = collections.defaultdict(set)
+        for server, place, season in self.store.read("SELECT DISTINCT t.server, t.folder, t.season FROM titles t JOIN videos v ON v.title = t.id"):
+            have[server, place].add(season)
+        return {"shows": [{**show, "files": len(show["files"]), "size": sum(show["files"].values()), "seasons": sorted(show["seasons"]), "later": sorted(show["seasons"] - have[key])} for key, show in shows.items()]}
+
+    def delete_uploads(self, server, place):
+        """Forget what was handed in for one film or show. Files that something still waits for go later."""
+        ids = [ident for ident, in self.store.read("SELECT id FROM titles WHERE server = ? AND folder = ?", server, place)]
+        folders = {folder for ident in ids for folder, in self.store.read("SELECT folder FROM given WHERE title = ?", ident)}
+        if not folders:
+            raise Unusable("there is nothing stored for that any more")
+        with self.store.together():
+            for ident in ids:
+                self.store.write("DELETE FROM given WHERE title = ?", ident)
+        for folder in folders - self.needed():
+            shutil.rmtree(os.path.join(self.downloads, folder), ignore_errors=True)
+            self.sizes.pop(folder, None)
+        return len(folders)
+
+    def needed(self):
+        """The folders with downloads that are still used for something."""
+        waiting = {json.loads(ref)["folder"] for ref, in self.store.read("SELECT ref FROM tasks WHERE kind = 'upload'")}
+        return waiting | {folder for folder, in self.store.read("SELECT folder FROM candidates UNION SELECT folder FROM given UNION SELECT folder FROM drops")}
+
     # --- what the page shows --------------------------------------------------------------------
     @staticmethod
     def heading(title):
@@ -1806,7 +1861,7 @@ class App:
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "options": self.options(),
-                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
+                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def latest(self, most):
         """The newest events, with those of several episodes in a row as one."""
@@ -2072,6 +2127,7 @@ class App:
     # --- the timing of subtitles that are there already -----------------------------------------
     def forget_check(self, server, path):
         """There is another subtitle or another video now."""
+        self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
         self.store.write("DELETE FROM checks WHERE server = ? AND path = ?", server, path)
 
     def check_timing(self, title=None, path=None):
@@ -2164,15 +2220,47 @@ class App:
             self.swept()
         if row[1]:
             self.store.set("checked", {"path": path, "at": time.time()})
+            if message.get("state") == "off":  # the user picked this one, so it is corrected right away
+                self.send_fix(server, path)
         self.nudge()
 
     def fix_timing(self, server, path):
         """Correct what the last check found."""
+        self.ask(server, "retime", path, **self.found_for(server, path))
+
+    def send_fix(self, server, path):
+        """The same without waiting for it."""
+        self.send(server, "retime", path, **self.found_for(server, path))
+
+    def fix_all(self):
+        """Correct everything that is clearly off after checking the whole library. Returns how many that are."""
+        rows = self.store.read("SELECT c.server, c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE c.lib AND c.state = 'off' AND v.zh = 'file' ORDER BY c.at")
+        for server, path in rows:
+            self.send_fix(server, path)
+        return len(rows)
+
+    def found_for(self, server, path):
         row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ('off', 'slight')", server, path)
         if not row:
             raise Unusable("there is nothing to correct any more")
         found = json.loads(row[0])
-        self.ask(server, "retime", path, file=found["file"], change=found["change"], english=found.get("english"), words=self.change_words(found["change"]))
+        return {"file": found["file"], "change": found["change"], "english": found.get("english"), "words": self.change_words(found["change"])}
+
+    def set_delay(self, server, path, shift):
+        """Show the Chinese subtitle this many seconds later, or earlier if it is below zero, because the user saw that it is off."""
+        shift = round(shift, 2)
+        if not 0.05 <= abs(shift) <= 600:
+            raise Unusable("choose a delay between 0.1 and 600 seconds")
+        if not self.store.one("SELECT 1 FROM videos WHERE server = ? AND path = ? AND zh = 'file'", server, path):
+            raise Unusable("there is no Chinese file to move")
+        change = {"speed": 1.0, "shift": shift, "jumps": []}
+        self.ask(server, "retime", path, change=change, why="delay set", words=f"{abs(shift):.1f} s {'later' if shift > 0 else 'earlier'}", about={"delay": shift})
+
+    def undo_delay(self, server, path):
+        row = self.store.one("SELECT placed FROM delays WHERE server = ? AND path = ?", server, path)
+        if not row:
+            raise Unusable("that can't be undone any more")
+        self.take_back(server, path, row[0])
 
     def undo_timing(self, server, path):
         row = self.store.one("SELECT placed FROM checks WHERE server = ? AND path = ? AND state = 'fixed'", server, path)
@@ -2186,8 +2274,8 @@ class App:
         name = short(path)
         return " · ".join(name.rsplit(" ", 1)) if title_of(path)[1] >= 0 and re.search(r" S\d+E\d+$", name) else name
 
-    def timing(self, words=""):
-        """What the page shows about the timing of the files in the library."""
+    def check_card(self):
+        """What is checked now, or was a moment ago."""
         now, clock_, sweep = self.store.one("SELECT server, path, lib, first FROM checking ORDER BY since > 0 DESC, first DESC, path LIKE 'movies/%', path LIMIT 1"), time.time(), self.store.setting("sweep", {})
         last, card = self.store.setting("checked", {}), None
         if now:
@@ -2197,6 +2285,11 @@ class App:
                     "paused": now[0] in self.store.setting("paused", []), "state": "run"}
         elif clock_ - last.get("at", 0) < 12:
             card = {"name": self.spot(last["path"]), "state": "done"}
+        return card
+
+    def timing(self, words=""):
+        """What the page shows about the timing of the files in the library."""
+        card, clock_, sweep = self.check_card(), time.time(), self.store.setting("sweep", {})
         checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "why": json.loads(body).get("why", "")} for path, state, off, way, lib, at, body in
                   self.store.read("SELECT c.path, c.state, c.off, c.way, c.lib, c.at, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.zh = 'file'")}
         waiting = {path: "now" if since else "waiting" if first else "" for path, since, first in self.store.read("SELECT path, since, first FROM checking")}
@@ -2204,7 +2297,7 @@ class App:
         def told(path):
             found = checks.get(path, {})
             state = waiting.get(path) or found.get("state", "")
-            text = {"off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": "Fixed", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
+            text = {"off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": f"Fixed, was {found.get('off', 0):.1f} s {found.get('way')}", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
             return {"path": path, "name": self.spot(path), "state": state, "words": text.get("off" if state == "slight" else state, "")}
         rows = [told(path) for path, found in sorted(checks.items(), key=lambda one: one[1]["at"]) if found["lib"] and (found["state"] == "off" or found["state"] == "fixed" and clock_ - found["at"] < 600)]
         titles, want = [], plain(words)
@@ -2215,7 +2308,9 @@ class App:
                 if videos:
                     titles.append({"id": title.id, "name": self.heading(title), "film": title.season < 0, "version": self.version_of(title.id),
                                    "videos": [{**told(path), "short": short(path).rsplit(" ", 1)[-1], "file": zh == "file", "inside": zh == "inside"} for path, zh in videos]})
-        return {"now": card, "rows": rows, "library": {"running": bool(sweep.get("running")), "at": sweep.get("at", 0), "done": sweep.get("done", 0), "total": sweep.get("total", 0)},
+        delays = [{"path": path, "name": self.spot(path), "shift": shift} for path, shift in self.store.read(
+            "SELECT d.path, d.shift FROM delays d JOIN videos v ON v.server = d.server AND v.path = d.path WHERE d.at > ? ORDER BY d.at DESC LIMIT 20", clock_ - 30 * 86400)]
+        return {"now": card, "delays": delays, "rows": rows, "library": {"running": bool(sweep.get("running")), "at": sweep.get("at", 0), "done": sweep.get("done", 0), "total": sweep.get("total", 0)},
                 "titles": titles[:20], "more": max(0, len(titles) - 20)}
 
     def play_first(self, ident):
@@ -2312,23 +2407,25 @@ class App:
             except Exception as error:
                 self.jellyfin_state = "not reachable"
                 print(f"Jellyfin: {error}", flush=True)
-            if time.time() - tidied > 86400:
+            if time.time() - tidied > 3 * 3600:
                 self.tidy()
                 tidied = time.time()
             time.sleep(300 if self.jellyfin_state == "connected" and self.store.one("SELECT 1 FROM refresh") else 20)
 
     def tidy(self):
-        """Forget old downloads and messages that nobody needs any more."""
+        """Forget downloads and messages that nobody needs any more. Those of the last day stay, as the user may want another one after all."""
         self.store.write("DELETE FROM given WHERE title NOT IN (SELECT title FROM videos)")
-        # what the user handed in is kept, because the video may be replaced by another version
-        old, used = time.time() - 30 * 86400, {folder for folder, in self.store.read("SELECT folder FROM candidates UNION SELECT folder FROM given")}
+        old = time.time() - UNUSED
+        self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
+                         "AND title NOT IN (SELECT id FROM titles WHERE redo OR state = 'saving') AND title NOT IN (SELECT title FROM runs WHERE ended = 0 OR ended > ?)", old)
+        used = self.needed()  # what the user handed in is kept, for new episodes and in case a video is replaced by another version
         for name in os.listdir(self.downloads):
             path = os.path.join(self.downloads, name)
             if name not in used and os.path.getmtime(path) < old:
                 shutil.rmtree(path, ignore_errors=True)
         for name in os.listdir(self.files):
             path = os.path.join(self.files, name)
-            if os.path.getmtime(path) < time.time() - 7 * 86400:
+            if os.path.getmtime(path) < old and not self.store.one("SELECT 1 FROM commands WHERE instr(body, ?)", name):
                 os.unlink(path)
         with self.store.together():
             self.store.write("DELETE FROM events WHERE id <= (SELECT max(id) - 500 FROM events)")
@@ -2336,8 +2433,6 @@ class App:
             self.store.write("DELETE FROM trimmed WHERE at < ?", time.time() - 86400)
             self.store.write("DELETE FROM checks WHERE NOT EXISTS(SELECT 1 FROM videos v WHERE v.server = checks.server AND v.path = checks.path)")
             self.store.write("DELETE FROM runs WHERE title NOT IN (SELECT title FROM videos) AND state != 'done'")
-            self.store.write("DELETE FROM candidates WHERE title NOT IN (SELECT title FROM videos WHERE zh = '' OR problem != '') "
-                             "AND title NOT IN (SELECT id FROM titles WHERE redo)")
 
     def jellyfin_about(self):
         """For the page. The key itself is never shown."""

@@ -134,6 +134,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.trimming({int(ident) for ident in query.get("open", "").split(",") if ident}, query.get("q", "")[:100])
         if path == "/api/timing":
             return app.timing(query.get("q", "")[:100])
+        if path == "/api/uploads":
+            return app.uploads()
         if path == "/api/links":
             return {"link": f"{ADDRESS}/hook/{self.hook}"}
         name = "index.html" if path == "/" else path[1:]
@@ -221,6 +223,14 @@ class Handler(BaseHTTPRequestHandler):
             app.stop_check()
         elif path == "/api/timing/fix":
             app.fix_timing(HERE, str(given["path"]))
+        elif path == "/api/timing/fixall":
+            return {"videos": app.fix_all()}
+        elif path == "/api/delay":
+            app.set_delay(HERE, str(given["path"]), float(given["shift"]))
+        elif path == "/api/delay/undo":
+            app.undo_delay(HERE, str(given["path"]))
+        elif path == "/api/uploads/delete":
+            return {"files": app.delete_uploads(HERE, str(given["folder"]))}
         elif path == "/api/timing/undo":
             app.undo_timing(HERE, str(given["path"]))
         elif path == "/api/solver":

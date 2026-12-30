@@ -44,6 +44,7 @@ LONGEST = 3 * 3600  # seconds that reading one video may take
 SCAN_AT = "05:20"
 QUIET = 120             # seconds that a video must have been left alone before its label is changed, because it may still be copied
 TORRENTS = 1800         # seconds between looks whether a torrent still uses a video
+KEPT = 30 * 86400       # seconds that a subtitle which was replaced stays in the backups
 SLIGHT = 0.4            # seconds that a subtitle may be off before the page mentions it at all
 TURNS, PICTURES = 3, 8  # how often the AI gets other lines of a track when it isn't sure, and how many each time
 SCHEMA = """
@@ -473,7 +474,10 @@ class Engine:
 
     def away(self, relative):
         """A new backup folder for a subtitle of this video."""
-        return os.path.join(self.config, "backups", time.strftime("%Y%m%d-%H%M%S"), os.path.dirname(relative))
+        place, count = os.path.join(self.config, "backups", time.strftime("%Y%m%d-%H%M%S")), 1
+        while os.path.exists(place + (f"-{count}" if count > 1 else "")):  # two changes in the same second
+            count += 1
+        return os.path.join(place + (f"-{count}" if count > 1 else ""), os.path.dirname(relative))
 
     # --- other work for the app -----------------------------------------------------------------
     def add(self, relative, body):
@@ -503,6 +507,8 @@ class Engine:
         target = os.path.join(folder, name)
         if not os.path.exists(target):
             raise Trouble("that subtitle isn't there any more")
+        if not all(os.path.exists(os.path.join(away, one)) for one in old):
+            raise Trouble("the old subtitle isn't kept any more")
         with open(target, "rb") as f:
             if hashlib.sha256(f.read()).hexdigest() != digest:
                 raise Trouble("that subtitle was changed since, so it was left in place")
@@ -524,7 +530,7 @@ class Engine:
                     shutil.copyfile(os.path.join(away, old), os.path.join(folder, old))
                     os.chmod(os.path.join(folder, old), 0o666)
         self.store.write("UPDATE placed SET state = 'undone' WHERE id = ?", body["placed"])
-        return {"video": self.update(relative), "cleaned": row[3].startswith(("cleaned up", "timing fixed")), "placed": body["placed"]}
+        return {"video": self.update(relative), "cleaned": row[3].startswith(("cleaned up", "timing fixed", "delay set")), "placed": body["placed"]}
 
     # --- the timing of a subtitle that is there already -----------------------------------------
     def check(self, relative, body):
@@ -598,13 +604,15 @@ class Engine:
         return run
 
     def retime(self, relative, body):
-        """Give the Chinese file the times that check() found, and the English one if that was off as well. Both old files are kept, so it can be undone."""
+        """Give the Chinese file the times that check() found, and the English one if that was off as well, or the delay that the user wants.
+
+        Both old files are kept, so it can be undone. file: what was checked. Without it the file is moved as it is now."""
         folder, beside = os.path.dirname(self.full(relative)), self.beside(relative)
         if not beside["zh"]:
             raise Trouble("there is no Chinese file next to the video any more")
         old, more = beside["zh"][0], []
         raw, kind, digest = self.file_of(folder, old)
-        if digest != body["file"]:
+        if body.get("file") and digest != body["file"]:
             raise Trouble("the subtitle was changed after the check, so check it again")
         form, new = "sup" if kind == "sup" else "srt", rewrite(raw, kind, Change(body["change"]))
         if not parse(new, form):
@@ -621,7 +629,7 @@ class Engine:
                     more.append([put, hashlib.sha256(fixed).hexdigest(), kept, other])
         mark = hashlib.sha256(new).hexdigest()
         ident = self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, mark,
-                                 json.dumps([away, [old], *more]), "timing fixed: " + body["words"] + (", English as well" if more else ""), time.time())
+                                 json.dumps([away, [old], *more]), body.get("why", "timing fixed") + ": " + body["words"] + (", English as well" if more else ""), time.time())
         return {"video": self.update(relative), "placed": ident, "file": mark}
 
     def reference(self, relative, body):
@@ -1037,6 +1045,17 @@ class Engine:
                     raise problem
                 return old
 
+    def tidy(self):
+        """Forget subtitles that were replaced long ago. What was done stays in the history, but can't be undone any more."""
+        place, limit = os.path.join(self.config, "backups"), time.time() - KEPT
+        for name in os.listdir(place) if os.path.isdir(place) else ():
+            with contextlib.suppress(ValueError):  # anything else in there isn't ours
+                if time.mktime(time.strptime(name[:15], "%Y%m%d-%H%M%S")) < limit:
+                    shutil.rmtree(os.path.join(place, name), ignore_errors=True)
+        for ident, away in self.store.read("SELECT id, away FROM placed WHERE state = 'done' AND at < ?", limit):
+            if json.loads(away)[1]:
+                self.store.write("UPDATE placed SET state = 'old' WHERE id = ?", ident)
+
     def undo(self, relative, body):
         """Put the old labels back that were changed together with one of them. The user decides what these tracks are from now on."""
         row = self.store.one("SELECT at, who FROM labels WHERE id = ? AND path = ? AND state = 'done'", body["label"], relative)
@@ -1194,6 +1213,7 @@ class Engine:
             if time.time() >= due:
                 self.accept({"kind": "scan"})
                 self.nudge()
+                self.tidy()
                 due = time.mktime(time.strptime(time.strftime("%Y-%m-%d ") + SCAN_AT, "%Y-%m-%d %H:%M"))
                 while due <= time.time() + 60:
                     due += 86400

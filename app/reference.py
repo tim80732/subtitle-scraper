@@ -300,13 +300,15 @@ def audio_track(path):
 
 
 def loudness(path, run, start=0, length=0):
-    """How loud the voices are and how loud everything is, fifty times a second. start and length: only that piece, in seconds."""
+    """How loud the voices are and how loud everything is, fifty times a second. start and length: only that piece, in seconds.
+
+    Some formats have more than a thousand tiny blocks a second, so they are joined first, which takes less work and changes nothing."""
     import numpy
     nth, channels = audio_track(path)
     if not channels:
         raise RuntimeError("the video has no sound to compare with")
     centre = "pan=mono|c0=FC" if channels >= 6 else "aformat=channel_layouts=mono"  # surround sound keeps speech in the centre
-    raw = run([*(["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length else []), "-i", "file:" + path, "-map", f"0:a:{nth}", "-af", f"asplit[a][b];[a]{centre},highpass=f=300,lowpass=f=3400[voice];[b]aformat=channel_layouts=mono[all];"
+    raw = run([*(["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length else []), "-i", "file:" + path, "-map", f"0:a:{nth}", "-af", f"asetnsamples=1024:p=0,asplit[a][b];[a]{centre},highpass=f=300,lowpass=f=3400[voice];[b]aformat=channel_layouts=mono[all];"
                "[voice][all]amerge=inputs=2,aresample=8000:async=1:first_pts=0", "-ac", "2", "-f", "mulaw", "-"])  # one byte for each, as a long film is a lot at once
     step, small = 8000 // RATE, 8000 // FINE_RATE
     count = len(raw) // (2 * step)

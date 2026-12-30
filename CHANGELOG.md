@@ -5,15 +5,19 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## Not released yet
 
-- **Tools**, a new page with two tools.
+- **A layout for wide windows**: two columns, more in view at once, and everything that runs in one place on Overview. A phone keeps one column.
+- **Tools**, a new page with three tools.
   - **Fix sub timing** checks subtitles that are there already. Search a title and press an episode, or check the whole library: the app compares the
-    subtitle with the one inside the video and, if that leaves a doubt, with the voices. What is off gets a Fix button, for Chinese and English
-    together, and can be undone.
+    subtitle with the one inside the video and, if that leaves a doubt, with the voices. What you pick is corrected right away if it is clearly off,
+    Chinese and English together. After checking the whole library you decide, one by one or with Fix all. It can be undone.
   - **Trim file tracks** leaves out sound and subtitles in languages you don't need, now or at a time you pick. English and Traditional Chinese stay,
     and you can keep any other track. The new file is compared with the original before it takes its place. New videos can be trimmed right after
     the import (a setting, off at first).
   Every sound track in the original language stays, whatever its format. Sonarr and, new, Radarr tell the app which language that is.
-- **When a video is replaced**, the files you handed in for that title are tried again by themselves.
+  - **Set sub delay** shows a subtitle earlier or later by the seconds you say.
+- **Uploaded subtitles**, a new tab in History: what you handed in, by title, with its size and a button to delete it. These files are tried again by
+  themselves when a video is replaced, and when a season arrives that a pack already has.
+- **Less is kept**: what the app downloaded itself is deleted a day after it was needed, and a subtitle that was replaced after 30 days.
 - **Breaks for adverts that differ** are found and corrected. Many web services leave a second or more at each break of a series, so a subtitle
   made for another service was further off after every break, or didn't seem to fit at all.
 - **Timing is compared with the voices** if the subtitle inside the video leaves a doubt or there is none: small groups of lines from start to end
@@ -21,6 +25,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **An English subtitle inside the video that is out of step with the voices** is noticed, by listening to three short pieces before anything is
   compared with it. The voices then take its place, and the English file next to the video is corrected.
 - **Fewer tabs:** "Need action" is now "To do", with "Not found" and "Skipped" as filters in it, and Settings is a gear.
+- Undoing a change in the same second as the change itself could lose the old subtitle.
 - The media folder of Jellyfin that was saved on the Settings page is no longer forgotten after a restart.
 
 ## 1.2.3 — 2026-12-28
