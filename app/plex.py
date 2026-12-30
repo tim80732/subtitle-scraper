@@ -47,13 +47,14 @@ class Plex(Player):
         """Ask for a new look at these (server, path, whether the video itself changed). Returns the (server, path) that Plex doesn't know yet."""
         wanted = {f"{self.folders[server]}/{path}": (server, path, inside) for server, path, inside in videos if server in self.folders}
         libraries, known = self.libraries(), {path: item["ratingKey"] for path, item in self.videos() if path in wanted}
-        for folder in sorted({path.rsplit("/", 1)[0] for path in wanted if path not in known}):
+        for folder in sorted({path.rsplit("/", 1)[0] for path in wanted if path not in known or wanted[path][2]}):
             for number in [number for number, _, places in libraries if any(f"{folder}/".startswith(place + "/") for place in places)][:1]:
                 self.ask("GET", f"/library/sections/{number}/refresh", path=folder)
-        for path, number in known.items():  # a scan would skip these: it only looks for other videos
-            self.ask("GET", f"/library/metadata/{number}", checkFiles=1)  # what Plex does when somebody opens the page of a film: finds subtitles next to it
-            if wanted[path][2]:
-                self.ask("PUT", f"/library/metadata/{number}/analyze")
+        # A video that changed has a new date, so a scan reads its tracks again. Plex's own "analyze" would do that too, but it also looks for intros, credits and
+        # more at once, whatever the user has set for that. A scan skips a folder in which only subtitles changed, so those are asked for in another way.
+        for path, number in known.items():
+            if not wanted[path][2]:
+                self.ask("GET", f"/library/metadata/{number}", checkFiles=1)  # what Plex does when somebody opens the page of a film: finds subtitles next to it
         return [(server, path) for full, (server, path, _) in wanted.items() if full not in known]
 
     def now(self):
