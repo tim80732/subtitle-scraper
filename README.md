@@ -78,6 +78,13 @@ The last three can also be set, tested and changed on the Settings page. What yo
 
 Then open `http://your-server:7790`. The Settings page has the link for Radarr and Sonarr; without it, new videos are found once a day.
 
+## Plex and Jellyfin
+
+Optional, both on the Settings page. New subtitles and trimmed videos then show up there right away, and a video that someone is watching is never replaced.
+
+- **Plex:** press Sign in with Plex and allow the app on Plex's own page. It finds the address of your server by itself. The app talks to plex.tv only for that, and never sees your password. You can take its access away under Authorized Devices in your Plex account.
+- **Jellyfin:** an address and an API key.
+
 ## The AI
 
 Optional. Any OpenAI-compatible API with a model that can see pictures works, also one on your own computer. It has two jobs:

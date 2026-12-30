@@ -16,6 +16,7 @@ import trim
 
 from ai import NoAnswer, agrees
 from downloads import KINDS as SUBTITLES, ORDER, Preview, Unusable, best_for, episode_of, language_of, load, unpack, with_traditional, worth_downloading
+from plex import SignIn
 from r3sub import SOURCES, Blocked, Failed, Unreachable, seasons
 from store import Store
 from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chinese_name, original_name, season_in_chinese, suitable
@@ -231,6 +232,7 @@ class App:
         self.name, self.ai = name, ai
         self.radarr, self.tracks, self.stop_trim, self.watched = radarr, lambda folder="": {}, lambda path, kind="trim": None, (0, False)
         self.plex, self.plex_state, self.plex_matched, self.plex_later, self.playing, self.blocked = plex, "checking", (None, ""), 0, [], set()
+        self.plex_name, self.signing = "", None
         self.config, self.jellyfin, self.site, self.sonarr, self.hd = config, jellyfin, site, sonarr, hd
         self.downloads, self.files = os.path.join(config, "downloads"), os.path.join(config, "files")
         os.makedirs(self.downloads, exist_ok=True)
@@ -2530,15 +2532,83 @@ class App:
     def plex_about(self):
         """For the page. The key itself is never shown."""
         return {"address": self.plex.address, "key": bool(self.plex.key()), "state": self.plex_state, "folder": next(iter(self.plex.folders.values()), ""),
-                "found": self.plex_matched[0], "example": self.plex_matched[1]} if self.plex else {}
+                "found": self.plex_matched[0], "example": self.plex_matched[1], "name": self.plex_name, "signing": self.signing and {
+                    "state": self.signing.state, "link": self.signing.link, "why": self.signing.why,
+                    "servers": [{"id": one.ident, "name": one.name, "found": one.has, "there": bool(one.address)} for one in self.signing.servers]}} if self.plex else {}
 
-    def use_plex(self, server, address, key, folder):
-        """Another address, key or media folder. An empty folder is looked up in Plex."""
+    # signing in with Plex: a page of Plex opens, and this waits until the user has allowed the app there
+    def sign_in(self):
+        """Returns the page to open."""
+        try:
+            mine = self.signing = SignIn(self.store.setting("plexclient") or self.store.set("plexclient", uuid.uuid4().hex))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Unusable("Plex's website can't be reached right now") from None
+        threading.Thread(target=self.signed, args=(mine,), daemon=True).start()
+        return mine.link
+
+    def signed(self, mine, pause=2, patience=900):
+        until = time.monotonic() + patience
+        try:
+            token = ""
+            while self.signing is mine and not token:
+                time.sleep(pause)
+                try:
+                    token = mine.token()
+                except OSError:
+                    token = ""  # Plex's website is away for a moment
+                if token is None or not token and time.monotonic() > until:
+                    mine.state, mine.why = "failed", "Nobody allowed the app in time"
+                    return
+            if self.signing is not mine:
+                return
+            mine.state, (server, videos) = "looking", self.ours()
+            for one in mine.look(token):
+                if one.address:
+                    try:
+                        one.media, one.has, _ = one.match(videos, "")
+                    except (OSError, ValueError, KeyError, TypeError):
+                        one.address = ""
+            there, having = [one for one in mine.servers if one.address], [one for one in mine.servers if one.has]
+            if self.signing is not mine:
+                return
+            if len(having) == 1 or not having and len(there) == 1:
+                self.choose_plex((having or there)[0].ident)
+            elif there:
+                mine.state = "choose"
+            else:
+                mine.state, mine.why = "failed", "None of the addresses of your Plex server works from here" if mine.servers else "There is no Plex server in this account"
+        except Exception as error:
+            print(f"Plex: {type(error).__name__}", flush=True)
+            mine.state, mine.why = "failed", "That didn't work. Try again"
+
+    def ours(self):
+        """(this server, the paths of its videos)"""
+        server = next(iter(self.servers), None) or (self.store.one("SELECT server FROM videos LIMIT 1") or [""])[0]
+        return server, [path for path, in self.store.read("SELECT path FROM videos WHERE server = ?", server)]
+
+    def choose_plex(self, ident):
+        """Use this server of the account."""
+        one = next((one for one in (self.signing.servers if self.signing else []) if one.ident == ident and one.address), None)
+        if not one:
+            raise Unusable("that server can't be used")
+        self.use_plex(self.ours()[0], one.address, one.token, one.media, one.name)
+        self.signing = None
+
+    def leave_plex(self):
+        """Forget the address and the token."""
+        self.signing = None
+        self.use_plex(self.ours()[0], "", "", "")
+        self.store.write("DELETE FROM plexes")
+
+    def use_plex(self, server, address, key, folder, name=None):
+        """Another address, key or media folder. An empty folder is looked up in Plex. name: of the server, if Plex told it."""
+        before = self.plex.address
         self.plex.connect(address, key)
+        self.plex_name = name if name is not None else self.plex_name if self.plex.address == before else ""
         self.plex_state, folder = self.plex.test(), folder.strip().rstrip("/")
         self.plex.folders, self.plex.tested, self.plex.learned = {server: folder} if folder else {}, time.monotonic(), float("-inf")
         self.match_plex(server)
-        self.store.set("plex", {"address": self.plex.address, "folder": self.plex.folders.get(server, "")})
+        self.store.set("plex", {"address": self.plex.address, "folder": self.plex.folders.get(server, ""), "name": self.plex_name})
         if self.plex_matched[0] and not self.store.setting("plexed"):  # what was trimmed before Plex was connected still has its old tracks there
             self.store.set("plexed", True)
             for path, in self.store.read("SELECT path FROM videos WHERE server = ? AND title IN (SELECT title FROM events WHERE text LIKE 'Trimmed · %')", server):
@@ -2555,7 +2625,7 @@ class App:
                 return
             if folder and not self.plex.folders:
                 self.plex.folders = {server: folder}
-                self.store.set("plex", {"address": self.plex.address, "folder": folder})
+                self.store.set("plex", {"address": self.plex.address, "folder": folder, "name": self.plex_name})
 
     def jellyfin_about(self):
         """For the page. The key itself is never shown."""

@@ -1177,7 +1177,7 @@ function drawSettings(data) {
         app('AI', 'Checks that the words of a subtitle are right', tag(...(AI_STATES[ai.state] || [ai.state, 'bad'])), () => drawAI(ai)),
         app('Sonarr', 'Tells the original language of a show', serviceTag(sonarr), () => drawSonarr(sonarr, 'Sonarr')),
         app('Radarr', 'Tells the original language of a movie', serviceTag(radarr), () => drawSonarr(radarr, 'Radarr')),
-        app('Plex', 'Shows new subtitles and trimmed videos right away', playerTag(plex), () => drawPlayer(plex, data.counts.videos, 'Plex')),
+        app('Plex', 'Shows new subtitles and trimmed videos right away', plexTag(plex), () => drawPlex(plex, data.counts.videos)),
         app('Jellyfin', 'Shows new subtitles and trimmed videos right away', playerTag(jellyfin), () => drawPlayer(jellyfin, data.counts.videos, 'Jellyfin')),
         app('FlareSolverr', "Gets past r3sub's browser check", tag(...(SOLVER_STATES[solver.state] || [solver.state, 'bad'])), () => drawSolver(solver)),
         app('Link for Sonarr and Radarr', 'Tells the app about a new video right away', null, () => [el('div', { className: 'line' }, el('div', { className: 'grow' },
@@ -1198,6 +1198,33 @@ const PLAYERS = {
   Jellyfin: { port: 8096, key: 'API key', where: 'Make one in Jellyfin under Dashboard, API Keys', path: 'Open its ⋮ menu and choose Media Info.' },
   Plex: { port: 32400, key: 'Token', where: 'In Plex Web, open any film, then ⋯, Get Info, View XML. The address of that page ends with X-Plex-Token=, and what follows is the token', path: 'Open its ⋯ menu and choose Get Info.' },
 };
+// Plex tells the app its address and a token once the user has allowed that on Plex's own page
+const plexTag = plex => (plex.signing ? { waiting: tag('Waiting', 'blue'), looking: tag('Looking', 'blue'), choose: tag('Choose a server', 'warn'), failed: tag('Not connected', 'bad') }[plex.signing.state] : playerTag(plex));
+async function signIn() {
+  const page = window.open('', '_blank');  // right at the click, or the browser takes it for an advert
+  if (page) page.opener = null;
+  try {
+    const { link } = await call('api/plex/signin', {});
+    if (page) page.location.replace(link);
+  } catch (error) { if (page) page.close(); say(error.message); }
+  refresh(true);
+}
+function drawPlex(plex, videos) {
+  const { signing } = plex, line = (text, details, ...buttons) => el('div', { className: 'line' }, el('div', { className: 'grow' }, text, details && sub(details)), buttons);
+  const cancel = (text = 'Cancel') => button(text, does(async () => { await call('api/plex/cancel', {}); }), { key: 'plexcancel' }), start = text => button(text, signIn, { key: 'plexsign', className: 'main' });
+  const has = found => (found ? `Has ${found} of ${amount(videos, 'video')}` : 'None of your videos');
+  if (signing && signing.state === 'waiting') return [line('Allow the app on the page that opened', 'This goes on by itself as soon as you have', cancel()), el('p', { className: 'sub again' }, el('a', { href: signing.link, target: '_blank', rel: 'noopener noreferrer', key: 'plexagain' }, 'Open the page again'))];
+  if (signing && signing.state === 'looking') return line('Looking for your videos', 'This can take a minute', cancel());
+  if (signing && signing.state === 'choose') return [line('Which server plays these videos?', '', cancel()), signing.servers.map(one => line(one.name, one.there ? has(one.found) : "Can't be reached from here",
+    one.there && button('Use', does(async () => { await call('api/plex/choose', { id: one.id }); return `${one.name} is connected`; }), { key: 'plexuse' + one.id, className: 'same', 'aria-label': `Use ${one.name}` })))];
+  const byHand = el('details', { className: 'how byhand', open: opened.has('plexself'), ontoggle: event => { if (event.target.open === opened.has('plexself')) return; if (event.target.open) opened.add('plexself'); else opened.delete('plexself'); refresh(true); } },
+    el('summary', { key: 'plexself' }, 'Enter it yourself'), opened.has('plexself') && el('div', { className: 'form' }, drawPlayer(plex, videos, 'Plex')));
+  const leave = plex.key && button('Disconnect', does(async () => { await call('api/plex/leave', {}); return 'Plex is disconnected'; }), { key: 'plexleave' });
+  if (signing) return [line(signing.why, '', cancel('Close'), start('Try again')), byHand];
+  if (plex.state === 'connected') return [line(plex.name || plex.address, plex.found === null ? '' : has(plex.found) + (plex.example ? `, for example ${plex.example}` : ''), leave), byHand];
+  if (plex.state === 'checking') return [line('Checking the connection', '', leave), byHand];
+  return [line(plex.key ? 'Connect it again' : 'Connect your Plex account', "Plex's own page opens, and you allow the app there. The app never sees your password", leave, start('Sign in with Plex')), byHand];
+}
 const playerDrafts = {};  // what was typed but not saved yet
 function drawPlayer(player, videos, name) {
   const small = name.toLowerCase(), told = PLAYERS[name], now = { address: player.address, key: '', folder: player.folder, ...playerDrafts[name] }, connected = player.state === 'connected';

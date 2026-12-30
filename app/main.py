@@ -256,6 +256,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 raise Unusable(str(error)) from None
             return app.plex_about()
+        elif path == "/api/plex/signin":
+            return {"link": app.sign_in()}
+        elif path == "/api/plex/cancel":
+            app.signing = None
+        elif path == "/api/plex/choose":
+            app.choose_plex(str(given["id"]))
+        elif path == "/api/plex/leave":
+            app.leave_plex()
         elif path == "/api/pause":
             app.pause(HERE, bool(given["on"]))
         elif path == "/api/save":
@@ -301,7 +309,7 @@ def main():
         app.jellyfin.address, app.jellyfin.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
     saved = app.store.setting("plex")
     if saved is not None:
-        app.plex.address, app.plex.folders = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}
+        app.plex.address, app.plex.folders, app.plex_name = saved["address"], {HERE: saved["folder"]} if saved["folder"] else {}, saved.get("name", "")
     if app.store.setting("solver") is not None:  # what was saved on the Settings page counts for more
         app.site.solver = app.store.setting("solver")
         app.site.state = "checking" if app.site.solver else "off"

@@ -325,6 +325,8 @@ label.track { cursor: pointer; }
 .track > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .track .tag { margin-left: 10px; }
 .sub.wrong { color: var(--bad); }
+.again { margin: 0 0 14px; }
+.byhand { padding: 4px 0 10px; }
 .track small { color: var(--dim); font-size: 13px; margin-left: 9px; }
 .track.top { min-height: 0; border: 0; padding: 16px 0 7px; color: var(--dim); font-size: 12.5px; }
 .track.top:first-child { padding-top: 2px; }
