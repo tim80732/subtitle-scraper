@@ -337,7 +337,7 @@ def main():
               Sonarr("", os.path.join(CONFIG, "sonarr.key")), SubHD(), Radarr("", os.path.join(CONFIG, "radarr.key")), Plex("", os.path.join(CONFIG, "plex.key")))
     app.sonarr.address, app.radarr.address = app.store.setting("sonarr", ""), app.store.setting("radarr", "")
     saved = app.store.setting("agent", {})
-    app.helper = Agent(os.path.join(CONFIG, "agent.key"), saved.get("name", ""), saved.get("address", ""), saved.get("prompt", ""))
+    app.helper = Agent(os.path.join(CONFIG, "agent.key"), saved.get("name", ""), saved.get("address", ""), saved.get("prompt", ""), saved.get("state", ""))
     app.jellyfin.folders = {HERE: os.environ["JELLYFIN_MEDIA"].rstrip("/")} if os.environ.get("JELLYFIN_MEDIA") else {}
     saved = app.store.setting("jellyfin")
     if saved is not None:

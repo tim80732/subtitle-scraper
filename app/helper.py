@@ -23,9 +23,9 @@ class Stay(urllib.request.HTTPRedirectHandler):
 
 
 class Agent(Service):
-    def __init__(self, key_file, name="", address="", prompt=""):
+    def __init__(self, key_file, name="", address="", prompt="", state=""):
         super().__init__(address, key_file)
-        self.name, self.prompt, self.state = name, prompt or PROMPT, "checking" if address else "off"
+        self.name, self.prompt, self.state = name, prompt or PROMPT, (state or "checking") if address else "off"  # as it was last seen: a test by itself could look like a job
         self.open = urllib.request.build_opener(Stay).open
 
     def use(self, name, address, key, prompt):

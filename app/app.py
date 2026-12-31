@@ -2513,6 +2513,8 @@ class App:
                 self.helper.hand_over({"title": self.heading(title), "episodes": "the movie" if title.season < 0 else link["for"] or ", ".join(self.numbers(ident)), "downloadlink": address, "version": self.version_of(ident)})
             except ValueError as error:
                 raise Unusable(str(error)) from None
+            finally:
+                self.keep_helper()
             self.store.write("INSERT OR REPLACE INTO sent VALUES(?, ?, ?, ?)", address, ident, link["for"], time.time())
         self.nudge()
 
@@ -2550,7 +2552,10 @@ class App:
 
     def use_helper(self, name, address, key, prompt):
         self.helper.use(name, address, key, prompt)
-        self.store.set("agent", {"name": self.helper.name, "address": self.helper.address, "prompt": self.helper.prompt})
+        self.keep_helper()
+
+    def keep_helper(self):
+        self.store.set("agent", {"name": self.helper.name, "address": self.helper.address, "prompt": self.helper.prompt, "state": self.helper.state})
 
     def timing(self, words=""):
         """What the page shows about the timing of the files in the library."""
