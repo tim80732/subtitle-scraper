@@ -111,7 +111,7 @@ Pick a title on the left. For a season you can press one or more episodes, and e
 | Wrong sound | Players start with a dub. Fix all only makes the original sound the default and removes nothing |
 | Not searched | What was never searched for, if you switched that off in Settings, and built-in subtitles that aren't saved yet |
 | Extra tracks | Titles with sound or subtitles that you don't need, unticked already. They do no harm, so they aren't counted |
-| Errors | What went wrong, with a button to try again |
+| Errors | What went wrong, with a button to try again, and subtitles that are out of sync but couldn't be corrected right away |
 
 **Not found** has what neither site has, with the day of the next try, and **Skipped** what you don't want to be asked about. The box for files under the list takes several files at once (zip, rar, 7z, srt, ass or sup) and finds out which title each one is for.
 

@@ -826,7 +826,7 @@ function shelfList(tab, data, found, titles) {
       const plan = data.trims.find(one => one.title === title.id && ['plan', 'run'].includes(one.state));
       return !plan ? whole : plan.state === 'run' ? 'Trimming' : plan.timed ? `${dayOf(plan.time)} ${plan.time}` : 'Up next';
     }
-    if (tab === 'errors') return data.trims.some(one => one.state === 'stuck' && one.title === title.id) ? 'Not trimmed' : data.unread.some(one => one.title === title.id) ? "Can't be read" : 'Went wrong';
+    if (tab === 'errors') return data.trims.some(one => one.state === 'stuck' && one.title === title.id) ? 'Not trimmed' : data.unread.some(one => one.title === title.id) ? "Can't be read" : data.wrongs.some(one => one.title === title.id && one.fix) ? 'Out of sync' : 'Went wrong';
     if (tab === 'lost') return entry.again > 0 ? `Next try ${when(entry.again)}` : place(entry) || whole;
     return whole;
   };
@@ -859,6 +859,7 @@ function forAll(tab, state, found, list) {
     : does(async () => { const { videos } = await call('api/timing/check', {}); return `Checking ${amount(videos, 'subtitle')}. What is off is corrected right away`; }), { key: 'checkall', title: 'Every subtitle that was added. Not what came with the videos' });
   if (!list.length) return null;
   if (tab === 'sound') return button('Fix all', does(async () => { const { videos } = await call('api/trim/first', {}); return `Setting the original sound as default in ${amount(videos, 'video')}. Nothing is removed`; }), { key: 'fixall', title: 'Only sets the original sound as default. Nothing is removed' });
+  if (tab === 'errors') return state.wrongs.some(one => one.fix) && button('Fix all', does(async () => { const { videos } = await call('api/timing/fixall', {}); return `Correcting the timing of ${amount(videos, 'subtitle')}`; }), { key: 'fixsync', title: 'Corrects every subtitle that is out of sync, by the amount shown. You can undo it in History' });
   if (tab !== 'new') return null;
   const search = found.unsearched.map(title => title.id);
   return button(search.length ? 'Search all' : 'Save all', does(async () => {
@@ -876,7 +877,7 @@ function drawOne(title, tab, data, found) {
   const more = tab !== 'all' && el('a', { className: 'button', href: shelfLink('all', id), key: 'more' + id, title: 'Trim tracks, find a subtitle and fix the timing' }, 'More tools');
   const tidy = tab === 'all' && title.marks > 0 && button('Clean up', does(async () => { const { files } = await call('api/clean', { title: id }); return `Cleaning up ${amount(files, 'file')}. You can undo it in History`; }), { key: 'clean' + id, title: 'Takes out adverts and marks of whoever made the subtitle' });
   const here = (...names) => tab === 'all' || names.includes(tab);
-  const boxes = [here('found') && drawTimings(id, data, some), here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id)].flat().filter(Boolean);
+  const boxes = [here('found') && drawTimings(id, data, some), here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id, some)].flat().filter(Boolean);
   return el('section', { className: 'one', 'data-title': id }, el('div', { className: 'headline' }, el('div', { className: 'grow' }, el('h2', {}, title.name), sub(title.version)), tidy, more, tab !== 'extra' && leave),
     !title.film && el('div', { className: 'eps' }, title.episodes.map(one => el('button', { type: 'button', key: 'ep' + one.path, className: `${tone(one)}${picks.has(one.path) ? ' pick' : ''}`, title: one.why.join('. ') || 'Clean', 'aria-pressed': String(picks.has(one.path)),
       onclick: () => { if (!picks.delete(one.path)) picks.add(one.path); delete ticks[id]; asking.delete(id); refresh(true); } }, one.short, el('span', { className: 'hide' }, one.why.length ? ' ' + one.why.join('. ') : ' clean')))),
@@ -975,10 +976,13 @@ function drawNothing(title, entry, found, tab) {
 
 const drawUnsaved = () => card2('Built-in subtitle not saved yet', ['New imports are done by themselves'], button('Save', does(async () => { await call('api/save', {}); return 'Saving what is built in next to the videos'; }), { className: 'main', key: 'save' }));
 
-function drawWrongs(data, id) {
-  const stuck = data.trims.find(one => one.state === 'stuck' && one.title === id), wrongs = data.wrongs.filter(one => one.title === id), unread = data.unread.filter(one => one.title === id);
+function drawWrongs(data, id, some = []) {
+  const stuck = data.trims.find(one => one.state === 'stuck' && one.title === id), wrongs = data.wrongs.filter(one => one.title === id && !one.fix), unread = data.unread.filter(one => one.title === id);
   const aside = button('Dismiss', does(() => call('api/dismiss', { title: id })), { key: 'aside' + id });
-  return [stuck && card2(`Not trimmed${stuck.total > 1 ? ` (${amount(stuck.total, 'video')})` : ''}`, [large(stuck.note)], el('div', { className: 'bt' }, button('Dismiss', does(async () => { await call('api/trim/cancel', { title: id }); return 'Taken off the list'; }), { key: 'giveup' + id }), button('Try again', does(async () => { await call('api/trim/move', { title: id, at: '' }); return 'It starts as soon as nothing else is being trimmed'; }), { className: 'main', key: 'again' + id }))),
+  const off = data.wrongs.filter(one => one.title === id && one.fix && (!some.length || some.some(other => other.path === one.fix)));
+  const each = path => does(async () => { for (const one of off) await call(path, { path: one.fix }); return path.endsWith('fix') ? 'Fixed. You can undo it in History' : 'Left as it is'; });
+  return [off.length > 0 && el('div', { className: 'card asks' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, off.map(one => el('div', {}, one.text, sub(one.name)))), el('div', { className: 'bt' }, button('Leave as is', each('api/timing/leave'), { key: 'leave' + id }), button(off.length > 1 ? `Fix ${off.length} episodes` : 'Fix', each('api/timing/fix'), { className: 'main', key: 'fix' + id })))),
+    stuck && card2(`Not trimmed${stuck.total > 1 ? ` (${amount(stuck.total, 'video')})` : ''}`, [large(stuck.note)], el('div', { className: 'bt' }, button('Dismiss', does(async () => { await call('api/trim/cancel', { title: id }); return 'Taken off the list'; }), { key: 'giveup' + id }), button('Try again', does(async () => { await call('api/trim/move', { title: id, at: '' }); return 'It starts as soon as nothing else is being trimmed'; }), { className: 'main', key: 'again' + id }))),
     unread.length > 0 && el('div', { className: 'card asks' }, unread.map(one => el('div', {}, `Can't be read: ${one.name}`, sub(one.why)))),
     wrongs.length > 0 && el('div', { className: 'card asks' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, wrongs.slice(0, 8).map(one => el('div', {}, large(one.text), sub(one.name, when(one.at, true)))), wrongs.length > 8 && sub(`and ${wrongs.length - 8} more`)), aside))];
 }

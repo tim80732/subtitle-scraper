@@ -1952,7 +1952,11 @@ class App:
         for at, title, name, text in self.store.read("SELECT at, title, name, text FROM events WHERE tone = 'bad' AND at > ? ORDER BY id DESC LIMIT 200", seen):
             if at > aside.get(str(title or 0), 0) and not (title in stuck and text.startswith("Not trimmed")):
                 found.setdefault((title, name, text), {"at": at, "title": title or 0, "name": name, "text": text})
-        return list(found.values())
+        # what is out of sync is corrected right after the check, so it is only still there if that didn't work. It stays until it is fixed
+        off = [{"at": at, "title": title, "name": short(path), "text": f"Out of sync, {shift:.1f} s {way}", "fix": path} for at, title, path, shift, way in self.store.read(
+            "SELECT c.at, v.title, c.path, c.off, c.way FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path JOIN titles t ON t.id = v.title "
+            "WHERE c.state = 'off' AND v.zh = 'file' AND t.state != 'skipped' AND c.at < ? ORDER BY c.path", time.time() - 60)]
+        return off + list(found.values())
 
     def put_aside(self, title):
         """The user has seen what went wrong with this title. 0: with nothing in particular."""
@@ -2376,7 +2380,7 @@ class App:
 
     def leave_timing(self, server, path):
         """The user wants it as it is, so nobody asks about this file again."""
-        row = self.store.one(f"SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ({','.join('?' * len(WAITS))})", server, path, *WAITS)
+        row = self.store.one(f"SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ('off', {','.join('?' * len(WAITS))})", server, path, *WAITS)
         if not row:
             raise Unusable("there is nothing to decide any more")
         self.note_timing(server, path, {**json.loads(row[0]), "state": "left", "why": "Left as it is"})
@@ -2419,8 +2423,8 @@ class App:
         self.send(server, "retime", path, about={"alone": True}, **self.found_for(server, path))
 
     def fix_all(self):
-        """Correct everything that is clearly off after checking the whole library. Returns how many that are."""
-        rows = self.store.read("SELECT c.server, c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE c.lib AND c.state = 'off' AND v.zh = 'file' ORDER BY c.at")
+        """Correct everything that is known to be off. Returns how many that are."""
+        rows = self.store.read("SELECT c.server, c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE c.state = 'off' AND v.zh = 'file' ORDER BY c.at")
         for server, path in rows:
             self.send_fix(server, path)
         return len(rows)
