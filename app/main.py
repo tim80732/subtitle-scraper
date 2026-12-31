@@ -141,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.drop_result(int(query["id"]))
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
+        if path == "/api/works":
+            return app.ended([int(ident) for ident in query.get("ids", "").split(",") if ident])
         if path == "/api/titles":
             return app.shelf()
         if path == "/api/steps":
@@ -189,7 +191,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/find":
             app.find_again(int(given["title"]))
         elif path == "/api/clean":
-            return {"files": app.clean(int(given["title"]), [str(one) for one in given.get("paths") or []])}
+            works = app.clean(int(given["title"]), [str(one) for one in given.get("paths") or []])
+            return {"files": len(works), "works": works}
         elif path == "/api/clean/leave":
             app.keep_adverts(int(given["title"]), [str(one) for one in given.get("paths") or []])
         elif path == "/api/hold":
@@ -239,9 +242,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/trim":
             app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""), [str(name) for name in given.get("add") or []])
         elif path == "/api/begin":
-            app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
+            works = app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
                       str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0), bool(given.get("clean")),
                       {str(path): [int(n) for n in some] for path, some in (given.get("keep") or {}).items()})
+            return {"works": works}
         elif path == "/api/agent":
             try:
                 app.use_helper(str(given["name"]), str(given["address"]), str(given.get("key", "")), str(given["prompt"]))
@@ -255,7 +259,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/trim/cancel":
             app.cancel_trim(int(given["title"]))
         elif path == "/api/trim/first":
-            return {"videos": app.play_first(int(given["title"]), [str(one) for one in given.get("paths") or []]) if given.get("title") else app.play_first_everywhere()}
+            if given.get("title"):
+                return {"videos": app.play_first(int(given["title"]), [str(one) for one in given.get("paths") or []])}
+            works = app.play_first_everywhere()
+            return {"videos": len(works), "works": works}
         elif path == "/api/timing/check":
             return {"videos": app.check_timing(int(given["title"]) if given.get("title") else None, str(given["path"]) if given.get("path") else None)}
         elif path == "/api/timing/stop":
@@ -265,7 +272,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/timing/leave":
             app.leave_timing(HERE, str(given["path"]))
         elif path == "/api/timing/fixall":
-            return {"videos": app.fix_all()}
+            works = app.fix_all()
+            return {"videos": len(works), "works": works}
         elif path == "/api/delay":
             app.set_delay(HERE, str(given["path"]), float(given["shift"]))
         elif path == "/api/delay/undo":

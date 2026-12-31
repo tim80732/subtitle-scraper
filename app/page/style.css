@@ -613,5 +613,13 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
   .stored .same { justify-self: end; }
   .log .in { padding-left: 72px; }
 }
+/* what is being done, and what came of it */
+@keyframes spin { to { transform: rotate(1turn); } }
+.spin { flex: none; display: inline-block; box-sizing: border-box; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+.now .spin { color: var(--accent); width: 18px; height: 18px; }
+button.works, button.works:disabled { display: inline-flex; align-items: center; justify-content: center; gap: 8px; opacity: 1; }
+.ready { color: var(--ok); font-weight: 600; align-self: center; margin-right: 6px; white-space: nowrap; }
+.amber { color: var(--warn); }
+.sub.bl { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (min-width: 1000px) and (min-height: 740px) { .shelfleft { position: sticky; top: 74px; } }

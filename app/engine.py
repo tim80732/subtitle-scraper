@@ -331,10 +331,11 @@ class Engine:
         if not parse(new, "srt"):
             raise Trouble("nothing would be left of this subtitle")
         name, away = self.place(relative, "zh-TW", "srt", new, [old])
+        mark = hashlib.sha256(new).hexdigest()
         words = ", ".join(filter(None, (f"{gone} line{'' if gone == 1 else 's'} left out" if gone else "", "saved as SRT" if kind != "srt" else "")))
-        self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, hashlib.sha256(new).hexdigest(),
+        self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, mark,
                          json.dumps([away, [old]]), "cleaned up: " + words, time.time())
-        return {"video": self.update(relative), "words": words, "kept": len(stay)}
+        return {"video": self.update(relative), "words": words, "kept": len(stay), "file": mark}
 
     def tracks_of(self, relative):
         """(tracks, what is known about them) as update() stored them."""
@@ -591,7 +592,11 @@ class Engine:
                     shutil.copyfile(os.path.join(away, old), os.path.join(folder, old))
                     os.chmod(os.path.join(folder, old), 0o666)
         self.store.write("UPDATE placed SET state = 'undone' WHERE id = ?", body["placed"])
-        return {"video": self.update(relative), "cleaned": row[3].startswith(CHANGES), "placed": body["placed"]}
+        back = {}
+        if row[3].startswith("cleaned up") and len(old) == 1:  # the same times as before, so what is known about them stays true
+            with open(os.path.join(folder, old[0]), "rb") as f:
+                back = {"file": hashlib.sha256(f.read()).hexdigest()}
+        return {"video": self.update(relative), "cleaned": row[3].startswith(CHANGES), "placed": body["placed"], **back}
 
     # --- the timing of a subtitle that is there already -----------------------------------------
     def check(self, relative, body):

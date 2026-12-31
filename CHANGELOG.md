@@ -20,7 +20,9 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **A video that is replaced under the same name** no longer keeps the subtitles of the old one: its own are saved again, and one that was added is checked.
 - **Chinese that came with the video** is never moved by itself. Check all timing leaves it out.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
-- **Adverts in a subtitle count as an issue**: yellow, first in the list, and under Needs review with the exact lines. A step of its own takes them out. Check all timing is on the Settings page now, and asks first.
+- **Adverts in a subtitle count as an issue**: yellow, first in the list, and under Needs review with the exact lines. A step of its own takes them out, all of them or only those you tick. Check all timing is on the Settings page now, and asks first.
+- **Every button shows that it works**: it turns until its job is really done, and can't be pressed twice. The list and Progress say it too, and then the page says what was done, or what went wrong.
+- Taking adverts out no longer makes the app forget that the timing was checked.
 - The words below the three steps are green if all is well and yellow if something isn't.
 - Under All, extra tracks are kept until you untick them, except where players start with a dub. In the group Extra tracks they are unticked already.
 - What was called "AI" is now called "LLM", to tell it from your agent. Only the name changed.

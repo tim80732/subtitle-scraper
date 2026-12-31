@@ -230,6 +230,10 @@ def amount(number, word):
     return f"{number} {word}{'' if number == 1 else 's'}"
 
 
+# Small jobs that are done in a moment, but not at once: what they are called under Progress, and what happens
+WORKS = {"clean": ("Clean up", "Taking out adverts and names"), "retime": ("Timing", "Moving the subtitle"), "remove": ("Undo", "Putting the old subtitle back"), "first": ("Sound", "Setting the default sound")}
+
+
 class App:
     def __init__(self, name, config, jellyfin, site, ai, sonarr, hd, radarr=None, plex=None):
         """name: this server, as shown on the page."""
@@ -286,6 +290,7 @@ class App:
                 self.store.set("given", True)
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
+        self.works = {}  # what the user started and waits for: {command: {kind, path, server, at, state, text}}
         self.failed, self.ticks, self.sizes, self.handing = set(), 0, {}, threading.Lock()
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
         self.matched = None, ""  # how many videos Jellyfin has in its media folder, and the path of one
@@ -383,6 +388,9 @@ class App:
                     except Exception:  # one odd message must not block the ones after it
                         traceback.print_exc()
             self.store.set("received:" + body["engine"], received)
+        for message in body["messages"]:  # after everything about it is stored, as the page looks again right away
+            if message.get("re") in self.works:
+                self.works[message["re"]].update(state="done" if message["ok"] else "failed", text=message.get("text") or "", at=time.time())
         if body["messages"]:
             self.heard = 0, {}
             if body["book"] == self.book and self.store.one("SELECT 1 FROM commands WHERE server = ? AND id <= ?", server, body["last"]):
@@ -412,9 +420,33 @@ class App:
         return time.monotonic() - self.servers.get(server, {}).get("seen", -GONE) < GONE
 
     def send(self, server, kind, path="", **more):
-        ident = self.store.write("INSERT INTO commands(server, body) VALUES(?, ?)", server, json.dumps({"kind": kind, "path": path, **more}))
+        with self.store.together():
+            ident = self.store.write("INSERT INTO commands(server, body) VALUES(?, ?)", server, json.dumps({"kind": kind, "path": path, **more}))
+            if kind in WORKS:
+                for old in [old for old, one in self.works.items() if one["state"] != "run" and time.time() - one["at"] > 600]:
+                    del self.works[old]
+                self.works[ident] = {"kind": kind, "path": path, "server": server, "at": time.time(), "state": "run", "text": ""}
         self.nudge()
         return ident
+
+    def ended(self, idents):
+        """How far these commands are: how many still run, and what went wrong."""
+        found = [self.works.get(ident, {"state": "failed", "text": "the app was restarted meanwhile"}) for ident in idents]
+        return {"left": sum(one["state"] == "run" for one in found), "failed": [one["text"][:1].upper() + one["text"][1:] for one in found if one["state"] == "failed"]}
+
+    def works_now(self):
+        """The small jobs that run now, one entry for each kind."""
+        with self.store.together():
+            found, now = {}, time.time()
+            for one in self.works.values():
+                if one["state"] != "run":
+                    continue
+                state = self.servers.get(one["server"], {}).get("state", {"now": [], "waiting": 1})
+                if now - one["at"] > 300 and self.connected(one["server"]) and not state["now"] and not state["waiting"] and not self.store.one("SELECT 1 FROM commands WHERE server = ?", one["server"]):
+                    one.update(state="failed", text="it was interrupted", at=now)  # nobody knows about it any more
+                    continue
+                found.setdefault(one["kind"], []).append(one["path"])
+        return [{"kind": WORKS[kind][0], "name": self.spot(paths[0]), "about": WORKS[kind][1], "more": len(paths) - 1} for kind, paths in found.items()]
 
     def handle(self, server, message):
         kind, path, ok, row = message["kind"], message["path"], message["ok"], message.get("video")
@@ -490,6 +522,8 @@ class App:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
             self.store.write("UPDATE checks SET state = 'fixed', at = ?, file = ?, placed = ? WHERE server = ? AND path = ?", time.time(), message["file"], message["placed"], server, path)
             self.tell(server, path)
+        elif kind == "remove" and ok and message.get("file"):  # only adverts came back
+            self.same_times(server, path, message["file"])
         elif kind == "remove" and ok:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ? AND placed = ?", server, path, message.get("placed", 0))
             row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state = 'fixed' AND placed = ?", server, path, message.get("placed", 0))
@@ -498,7 +532,7 @@ class App:
             else:
                 self.forget_check(server, path)
         elif kind == "clean" and ok:
-            self.forget_check(server, path)
+            self.same_times(server, path, message["file"])
             if message.get("kept"):  # what the user left in isn't asked about again
                 self.store.set("kept", {**self.store.setting("kept", {}), path: int(row.get("marks", 0))})
             self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
@@ -684,13 +718,11 @@ class App:
         return {path: count for path, count in self.store.read("SELECT path, marks FROM videos WHERE marks > 0 AND zh = 'file' AND stamp != '' AND (? IS NULL OR title = ?) ORDER BY path", title, title) if kept.get(path) != count}
 
     def clean(self, ident, paths=(), keep=None):
-        """Take adverts and names out of the Chinese files of a title, or of some of its episodes. Returns how many files that is for.
+        """Take adverts and names out of the Chinese files of a title, or of some of its episodes. Returns the commands for that.
 
         keep: {path: which of its adverts stay}"""
         rows = [(server, path) for server, path in self.store.read("SELECT server, path FROM videos WHERE title = ? AND marks > 0 AND stamp != '' ORDER BY path", ident) if not paths or path in paths]
-        for server, path in rows:
-            self.send(server, "clean", path, keep=(keep or {}).get(path, []))
-        return len(rows)
+        return [self.send(server, "clean", path, keep=(keep or {}).get(path, [])) for server, path in rows]
 
     def keep_adverts(self, ident, paths=()):
         """The user wants these files as they are, so they are no trouble any more."""
@@ -1816,9 +1848,11 @@ class App:
         ident = self.send(server, kind, path, **more)
         self.awaited.add(ident)
         try:
-            until, ticks = time.monotonic() + 60, self.ticks
+            start, ticks = time.monotonic(), self.ticks
             while ident not in self.answers:
-                if time.monotonic() > until or not self.connected(server):
+                state = self.servers.get(server, {}).get("state", {})
+                limit = 900 if kind in WORKS and (state.get("now") or state.get("waiting")) else 60  # it may be busy with something else first
+                if time.monotonic() > start + limit or not self.connected(server):
                     raise Unusable(f"{server} didn't answer")
                 self.wait(ticks, 5)
                 ticks = self.ticks
@@ -1958,7 +1992,7 @@ class App:
                 "search": {"working": self.working, "waiting": self.store.one("SELECT count(*) FROM tasks WHERE NOT (kind = 'online' AND after >= ?) AND NOT (kind = 'subhd' AND after > ?)", shut or 1e12, time.time())[0], "quiet": quiet},
                 "hand": {"titles": hand, "dropped": self.dropped(), "until": shut, "why": self.store.setting("shut")["why"] if shut else ""},
                 "choose": choose, "labels": labels, "missing": missing, "unread": unread, "jellyfin": self.jellyfin_state, "jellyfin_about": self.jellyfin_about(), "plex_about": self.plex_about(), "agent": self.helper.about() if self.helper else None, "sent": sent, "options": self.options(),
-                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
+                "ai": self.ai.about(), "solver": self.site.about(), "sonarr": self.sonarr.about(), "radarr": self.radarr.about() if self.radarr else {}, "trims": self.trims(), "check": self.check_card(), "works": self.works_now(), "progress": self.progress(shut, quiet), "events": self.latest(15), "seen": self.store.setting("seen", 0), "newest": self.newest()}
 
     def wrongs(self):
         """What went wrong in the last day and wasn't put aside by the user, the newest first. A trim that can be tried again isn't in here, as it is shown by itself."""
@@ -2295,6 +2329,11 @@ class App:
         self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
         self.store.write("DELETE FROM checks WHERE server = ? AND path = ?", server, path)
 
+    def same_times(self, server, path, file):
+        """Other words, but the times are as they were, so what is known about them stays. A correction before that can't be taken back by itself any more."""
+        self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
+        self.store.write("UPDATE checks SET file = CASE WHEN file = '' THEN '' ELSE ? END, body = json_set(body, '$.file', ?), state = CASE WHEN state = 'fixed' THEN 'ok' ELSE state END WHERE server = ? AND path = ?", file, file, server, path)
+
     def check_timing(self, title=None, path=None, some=()):
         """See whether Chinese files go with what is said: one video, a title or some of its episodes, or the whole library. What the user picks comes before the library."""
         whole = title is None and path is None  # then without what was saved from the videos themselves
@@ -2440,14 +2479,12 @@ class App:
 
     def send_fix(self, server, path):
         """The same without waiting for it."""
-        self.send(server, "retime", path, about={"alone": True}, **self.found_for(server, path))
+        return self.send(server, "retime", path, about={"alone": True}, **self.found_for(server, path))
 
     def fix_all(self):
-        """Correct everything that is known to be off. Returns how many that are."""
+        """Correct everything that is known to be off. Returns the commands for that."""
         rows = self.store.read("SELECT c.server, c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE c.state = 'off' AND v.zh = 'file' ORDER BY c.at")
-        for server, path in rows:
-            self.send_fix(server, path)
-        return len(rows)
+        return [self.send_fix(server, path) for server, path in rows]
 
     def found_for(self, server, path, shifts=()):
         row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ('off', 'inside', 'breaks', 'speed')", server, path)
@@ -2576,7 +2613,9 @@ class App:
                 "tracks": tracks, "trim_at": self.options()["trim_at"], "origins": bool(self.origins())}
 
     def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0, clean=False, keep=None):
-        """Do what the user ticked for a title or some of its episodes. shift: show the Chinese this many seconds later instead of having it checked. What can be refused comes first, so that it is all or nothing."""
+        """Do what the user ticked for a title or some of its episodes. shift: show the Chinese this many seconds later instead of having it checked. What can be refused comes first, so that it is all or nothing.
+
+        Returns the commands of what is done in a moment. The rest is seen under Progress."""
         title = self.title(ident)
         if not title:
             raise Unusable("that title isn't there any more")
@@ -2589,17 +2628,18 @@ class App:
             raise Unusable("there is no Chinese file to move")
         if fix and not files and not find:  # a subtitle that is found gets the right timing anyway
             raise Unusable("there is no Chinese file to check")
-        change = shift and self.delay(shift)
+        change, works = shift and self.delay(shift), []
         if gone or extra:
             self.plan_trim(ident, gone, at, extra, paths)
         if clean:  # before the file is moved or checked
-            self.clean(ident, paths, keep)
+            works += self.clean(ident, paths, keep)
         for path in files if shift else ():
-            self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}})
+            works.append(self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}}))
         if fix and files:  # what is off is corrected right after the check
             self.check_timing(ident, None, set(files))
         if find:
             self.find_again(ident, paths)
+        return works
 
     # --- the user's agent -----------------------------------------------------------------------
     def hand_over(self, ident, address):
@@ -2692,12 +2732,9 @@ class App:
         return count
 
     def play_first_everywhere(self):
-        """The same for the whole library, without waiting for it. Returns how many videos that are."""
+        """The same for the whole library, without waiting for it. Returns the commands for that."""
         found = [(self.title(ident), path) for ident, path in self.store.read("SELECT title, path FROM videos WHERE stamp != '' ORDER BY path") if path in self.sounds()]
-        for title, path in found:
-            if title.state != "skipped":
-                self.send(title.server, "first", path, about={"alone": True})
-        return len(found)
+        return [self.send(title.server, "first", path, about={"alone": True}) for title, path in found if title.state != "skipped"]
 
     def someone_watches(self):
         """Asked at most every half minute. Without Jellyfin and Plex nobody can tell, so nothing waits."""
