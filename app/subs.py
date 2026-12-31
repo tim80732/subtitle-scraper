@@ -237,14 +237,27 @@ def parse(raw, kind):
     return parse_ass(text) if kind in ("ass", "ssa") else parse_srt(text)
 
 
-def rewrite(raw, kind, change):
+def rewrite(raw, kind, change, keep=()):
     """The same subtitle with every time passed through change, a voices.Change, without adverts and marks of whoever made it. Text always becomes SRT, because
     many players can't draw ASS, and a server then has to convert the whole video."""
     if kind == "sup":
         return from_zero(retime_sup(raw, change))
     lines = parse(raw, kind)
-    marks = marked(lines)
+    marks = marked(lines) - set(keep) if keep is not None else set()
     return write_srt([(change(a), change.end(b), t) for i, (a, b, t) in enumerate(lines) if i not in marks])
+
+
+def adverts(lines):
+    """[(seconds, words, numbers of its lines)] of what marked() finds. One that is typed letter by letter counts once, as a whole."""
+    found = []
+    for i in sorted(marked(lines)):
+        start, words = lines[i][0], (lines[i][2] or "").strip()
+        if found and words.startswith(found[-1][1]) and start - lines[found[-1][2][-1]][0] < 2:
+            found[-1][1] = words
+            found[-1][2].append(i)
+        else:
+            found.append([start, words, [i]])
+    return found
 
 
 def marked(lines):

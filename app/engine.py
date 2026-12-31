@@ -27,7 +27,7 @@ from lead import PIECES, judge, words
 from mkv import Mkv, NotIndexed
 from reference import excerpt, from_file, from_sound, glimpses, heard, lines_by_index, list_tracks, moved, pictures, probe, reference, side_by_side, subtitles, trusted
 from store import Store
-from subs import decode, marked, parse, rewrite, write_srt
+from subs import adverts, decode, marked, parse, rewrite, write_srt
 from timing import correction, trouble
 from tracks import PICTURE, TEXT, classify, pick, script_of
 from voices import FEWEST, Change
@@ -308,18 +308,14 @@ class Engine:
             found = []
             with contextlib.suppress(OSError, ValueError, IndexError, Trouble):
                 raw, kind, _ = self.file_of(os.path.dirname(self.full(relative)), row[0].split(":", 1)[1].rsplit(":", 2)[0])
-                lines = parse(raw, kind)
-                for i in sorted(marked(lines)):
-                    start, words = lines[i][0], lines[i][2].strip()
-                    if found and words.startswith(found[-1][1]) and start - found[-1][2] < 2:
-                        found[-1][1:] = [words, start]
-                    else:
-                        found.append([start, words, start])
+                found = adverts(parse(raw, kind))
             self.shown[relative] = row[0], [(round(start, 1), words[:200]) for start, words, _ in found]
         return self.shown[relative][1]
 
-    def clean(self, relative, _):
-        """Take adverts and marks out of the Chinese file, and make it an SRT. Words and timing stay. The old file is kept, so it can be undone."""
+    def clean(self, relative, body):
+        """Take adverts and marks out of the Chinese file, and make it an SRT. Words and timing stay. The old file is kept, so it can be undone.
+
+        keep: which ones of advert_lines() the user wants to stay."""
         full, beside = self.full(relative), self.beside(relative)
         if not self.markings(full, relative, beside):
             raise Trouble("there is nothing to clean up any more")
@@ -327,14 +323,18 @@ class Engine:
         with open(os.path.join(os.path.dirname(full), old), "rb") as f:
             raw = f.read()
         kind = old.rsplit(".", 1)[1].lower()
-        gone, new = len(marked(parse(raw, kind))), rewrite(raw, kind, Change({}))
+        found = adverts(parse(raw, kind))
+        stay = [number for n, (_, _, numbers) in enumerate(found) if n in (body.get("keep") or ()) for number in numbers]
+        gone, new = sum(len(numbers) for *_, numbers in found) - len(stay), rewrite(raw, kind, Change({}), stay)
+        if not gone and kind == "srt":
+            raise Trouble("nothing was picked to take out")
         if not parse(new, "srt"):
             raise Trouble("nothing would be left of this subtitle")
         name, away = self.place(relative, "zh-TW", "srt", new, [old])
         words = ", ".join(filter(None, (f"{gone} line{'' if gone == 1 else 's'} left out" if gone else "", "saved as SRT" if kind != "srt" else "")))
         self.store.write("INSERT INTO placed(path, name, sha256, away, source, at, state) VALUES(?, ?, ?, ?, ?, ?, 'done')", relative, name, hashlib.sha256(new).hexdigest(),
                          json.dumps([away, [old]]), "cleaned up: " + words, time.time())
-        return {"video": self.update(relative), "words": words}
+        return {"video": self.update(relative), "words": words, "kept": len(stay)}
 
     def tracks_of(self, relative):
         """(tracks, what is known about them) as update() stored them."""
@@ -652,7 +652,7 @@ class Engine:
         raw, kind, digest = self.file_of(folder, old)
         if body.get("file") and digest != body["file"]:
             raise Trouble("the subtitle was changed after the check, so check it again")
-        form, new = "sup" if kind == "sup" else "srt", rewrite(raw, kind, Change(body["change"]))
+        form, new = "sup" if kind == "sup" else "srt", rewrite(raw, kind, Change(body["change"]), None)  # adverts only go if the user wants that
         if not parse(new, form):
             raise Trouble("nothing would be left of this subtitle")
         name, away = self.place(relative, "zh-TW", form, new, [old])

@@ -451,10 +451,13 @@ label.step, .fold[role=button] { cursor: pointer; }
 .slab .gn, .sub.gn { color: var(--ok); }
 .nudge { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .more3 { margin: 0 0 14px; }
-.adverts { margin-top: 6px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
-.adverts > div { display: flex; gap: 14px; }
+.adverts { font-size: 14px; overflow-wrap: anywhere; }
+.adverts + .adverts { margin-top: 16px; }
+.adverts label { display: flex; align-items: center; gap: 14px; min-height: 40px; padding: 5px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.adverts label span { flex: 1; min-width: 0; }
 .adverts time { flex: 0 0 52px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.under > .adverts { margin-top: -4px; }
+.adverts .track.top { padding: 0 0 7px; }
+.under > .adverts:last-child { margin-bottom: -6px; }
 .start { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .start .grow { flex: 1; font-size: 14px; }
 .start > .main { min-width: 100px; }

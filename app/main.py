@@ -191,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/clean":
             return {"files": app.clean(int(given["title"]), [str(one) for one in given.get("paths") or []])}
         elif path == "/api/clean/leave":
-            app.keep_adverts(int(given["title"]))
+            app.keep_adverts(int(given["title"]), [str(one) for one in given.get("paths") or []])
         elif path == "/api/hold":
             app.hold(bool(given["on"]))
         elif path == "/api/resume":
@@ -240,7 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""), [str(name) for name in given.get("add") or []])
         elif path == "/api/begin":
             app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
-                      str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0), bool(given.get("clean")))
+                      str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0), bool(given.get("clean")),
+                      {str(path): [int(n) for n in some] for path, some in (given.get("keep") or {}).items()})
         elif path == "/api/agent":
             try:
                 app.use_helper(str(given["name"]), str(given["address"]), str(given.get("key", "")), str(given["prompt"]))

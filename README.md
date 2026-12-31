@@ -102,7 +102,7 @@ flowchart TD
 
 ## Library
 
-Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. Titles with an issue come first. If a subtitle has adverts or the name of whoever made it inside, there is a fourth step, **Clean up**, that shows the lines and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. Titles with an issue come first. If a subtitle has adverts or the name of whoever made it inside, there is a fourth step, **Clean up**, that shows the lines, each with a tick, and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
 
 ### To do
 

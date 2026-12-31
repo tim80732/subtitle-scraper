@@ -499,6 +499,8 @@ class App:
                 self.forget_check(server, path)
         elif kind == "clean" and ok:
             self.forget_check(server, path)
+            if message.get("kept"):  # what the user left in isn't asked about again
+                self.store.set("kept", {**self.store.setting("kept", {}), path: int(row.get("marks", 0))})
             self.event(server, path, "Chinese cleaned up · " + message["words"], "ok")
             self.tell(server, path)
         elif not ok and not about.get("quick") and (about.get("alone") or kind not in ("peek", "look", "undo", "remove", "first", "retime")):  # those were answered on the page
@@ -681,16 +683,18 @@ class App:
         kept = self.store.setting("kept", {})
         return {path: count for path, count in self.store.read("SELECT path, marks FROM videos WHERE marks > 0 AND zh = 'file' AND stamp != '' AND (? IS NULL OR title = ?) ORDER BY path", title, title) if kept.get(path) != count}
 
-    def clean(self, ident, paths=()):
-        """Take adverts and names out of the Chinese files of a title, or of some of its episodes. Returns how many files that is for."""
+    def clean(self, ident, paths=(), keep=None):
+        """Take adverts and names out of the Chinese files of a title, or of some of its episodes. Returns how many files that is for.
+
+        keep: {path: which of its adverts stay}"""
         rows = [(server, path) for server, path in self.store.read("SELECT server, path FROM videos WHERE title = ? AND marks > 0 AND stamp != '' ORDER BY path", ident) if not paths or path in paths]
         for server, path in rows:
-            self.send(server, "clean", path)
+            self.send(server, "clean", path, keep=(keep or {}).get(path, []))
         return len(rows)
 
-    def keep_adverts(self, ident):
+    def keep_adverts(self, ident, paths=()):
         """The user wants these files as they are, so they are no trouble any more."""
-        self.store.set("kept", {**self.store.setting("kept", {}), **self.adverts(ident)})
+        self.store.set("kept", {**self.store.setting("kept", {}), **{path: count for path, count in self.adverts(ident).items() if not paths or path in paths}})
         self.nudge()
 
     def library_of(self, words):
@@ -2571,7 +2575,7 @@ class App:
                               "timing": told(path)} for path, why in self.troubles(ident)[ident].items()],
                 "tracks": tracks, "trim_at": self.options()["trim_at"], "origins": bool(self.origins())}
 
-    def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0, clean=False):
+    def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0, clean=False, keep=None):
         """Do what the user ticked for a title or some of its episodes. shift: show the Chinese this many seconds later instead of having it checked. What can be refused comes first, so that it is all or nothing."""
         title = self.title(ident)
         if not title:
@@ -2589,7 +2593,7 @@ class App:
         if gone or extra:
             self.plan_trim(ident, gone, at, extra, paths)
         if clean:  # before the file is moved or checked
-            self.clean(ident, paths)
+            self.clean(ident, paths, keep)
         for path in files if shift else ():
             self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}})
         if fix and files:  # what is off is corrected right after the check
