@@ -524,8 +524,9 @@ async function dropAll(files) {
   if (good && good === files.length) say(`Checking ${good === 1 ? 'your file' : `your ${good} files`}`);
 }
 
+const FILES = 'zip, rar, 7z, srt, ass or sup';
 function dropBox(text, more, send, many) {
-  const box = el('label', { className: 'drop', title: 'zip, rar, 7z, srt, ass or sup' }, el('span', { className: 'up' }, text), more && sub(more),
+  const box = el('label', { className: 'drop', title: FILES }, el('span', { className: 'up' }, text), [more].flat().filter(Boolean).map(line => sub(line)),
     el('input', { type: 'file', multiple: Boolean(many), accept: '.srt,.ass,.ssa,.sup,.zip,.rar,.7z', key: 'file', onchange: event => send([...event.target.files]) }));
   box.firstChild.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3.5M6.2 7 10 3.2 13.8 7M3.5 12.5v3a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-3"/></svg>');
   box.ondragover = event => { event.preventDefault(); box.classList.add('over'); };
@@ -690,7 +691,7 @@ function drawPairs({ lines, source }) {  // built-in lines next to the Chinese, 
 }
 
 function drawUpload(title) {
-  return [el('h3', {}, 'Found one yourself?'), dropBox('Drop a subtitle here, or click to choose one', 'srt, ass, sup, zip, rar or 7z', sendFor(title.id)),
+  return [el('h3', {}, 'Found one yourself?'), dropBox('Drop a subtitle here, or click to choose', FILES, sendFor(title.id)),
     (title.hd.links || []).length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, `On SubHD (${title.hd.about}): `, title.hd.links.map((link, n) => [n > 0 && ', ', site(link.label, link.address, { key: link.address, title: link.title })])),
     title.offers.length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, 'Your browser can download these from r3sub: ',
       title.offers.map((offer, n) => [n > 0 && ', ', offerLink(offer, offer.about)])),
@@ -785,8 +786,6 @@ const shelfLink = (tab, id) => `#/library/${tab}${id ? `/${id}` : ''}`;
 const isGroup = tab => GROUPS.some(([key]) => key === tab);
 const chosen = {}, wishes = {}, ticks = {}, asking = new Set();  // by title: the picked episodes, the ticks, and the changed tracks
 const shelfSearch = searchField('shelfsearch', 'Search titles', 'Search titles');
-const SHOWN = { all: ['All titles', () => true], marks: ['Adverts inside', one => one.marks > 0] };  // what can be picked from all titles
-let shownTitles = 'all';
 const groupOf = (data, id) => { const { groups } = sorted(data); return (GROUPS.find(([key]) => key !== 'extra' && groups[key].includes(id)) || ['all'])[0]; };
 const place = title => (title.film || title.episodes ? '' : title.count === title.total ? `All ${amount(title.total, 'episode')}` : `${title.count} of ${amount(title.total, 'episode')}`);
 const searchFor = titles => call('api/search', { titles });
@@ -797,7 +796,7 @@ async function loadShelf(tab, id) {
   const found = sorted(state);
   if (!isGroup(tab) && !['all', 'lost', 'skipped'].includes(tab)) [tab] = GROUPS.find(([key]) => key !== 'extra' && found.groups[key].length) || GROUPS[0];
   const whole = shelfList(tab, state, found, titles), words = shelfSearch.words().toLowerCase().split(/\s+/).filter(Boolean);
-  const list = whole.filter(one => words.every(word => one.name.toLowerCase().includes(word)) && (tab !== 'all' || SHOWN[shownTitles][1](one)));
+  const list = whole.filter(one => words.every(word => `${one.name} ${one.about}`.toLowerCase().includes(word)));
   // one that is done leaves its list, and then the first one is shown
   const asked = whole.some(one => one.id === Number(id)) ? Number(id) : wide.matches && list.length ? list[0].id : -1;
   const title = asked > 0 ? await call(`api/steps?id=${asked}&paths=${encodeURIComponent(JSON.stringify([...(chosen[asked] || [])]))}`).catch(() => null) : null;
@@ -809,7 +808,7 @@ function shelfList(tab, data, found, titles) {
   const entries = new Map([...data.choose, ...data.hand.titles, ...data.missing].map(title => [title.id, title])), known = new Map(titles.map(title => [title.id, title]));
   const about = title => {
     const entry = entries.get(title.id), whole = title.film ? title.version : amount(title.total, 'episode');
-    if (tab === 'all') return title.skipped && title.bad ? 'Skipped' : !title.bad ? 'Clean' : title.film || title.bad === title.total && title.why ? title.why : `${amount(title.bad, 'episode')} to look at`;
+    if (tab === 'all') return title.skipped && title.bad ? 'Skipped' : !title.bad ? (title.marks ? 'Adverts inside' : 'Clean') : title.film || title.bad === title.total && title.why ? title.why : `${amount(title.bad, 'episode')} to look at`;
     if (tab === 'found') return found.refused.includes(entry) ? 'Nothing fits' : !entry || !(entry.doubts || entry.why) ? 'Which Chinese is this?' : entry.film ? large(((entry.doubts || [])[0] || entry).why || entry.why) : (entry.doubts || []).length ? amount(entry.doubts.length, 'episode') : entry.why;
     if (tab === 'get') return entry && !entry.film ? amount(entry.count, 'episode') : entry ? amount((entry.offers || []).length + (entry.hd.links || []).length + (entry.hd.more || []).length, 'link') : whole;
     if (tab === 'sound') return title.film ? title.sound : `${title.sound} in ${amount(title.sounds, 'episode')}`;
@@ -822,7 +821,7 @@ function shelfList(tab, data, found, titles) {
     if (tab === 'lost') return entry.again > 0 ? `Next try ${when(entry.again)}` : place(entry) || whole;
     return whole;
   };
-  const list = (tab === 'all' ? titles : titles.filter(title => lists[tab].includes(title.id))).map(title => ({ id: title.id, name: title.name, extra: title.extra, marks: title.marks, about: about(title) }));
+  const list = (tab === 'all' ? titles : titles.filter(title => lists[tab].includes(title.id))).map(title => ({ id: title.id, name: title.name, about: about(title) }));
   if (tab === 'errors' && lists.errors.includes(0)) list.push({ id: 0, name: 'Library', about: 'Went wrong' });
   return list;
 }
@@ -834,14 +833,14 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
   const right = asked === 0 ? el('section', { className: 'one' }, el('h2', {}, 'Library'), drawWrongs(state, 0)) : title ? drawOne(title, tab, state, found) : !list.length ? null : wide.matches && el('section', { className: 'one' }, sub('That title is gone.'));
   if (single) return [el('a', { className: 'button back', href: shelfLink(tab), key: 'back' }, `← ${(GROUPS.concat(TABS).find(([key]) => key === tab))[1]}`), right];
   const none = narrowed ? 'No title like that.' : { all: 'Nothing in your library yet.', lost: 'Nothing here.', skipped: 'Nothing here. Titles you skip are not searched or counted any more.' }[tab] || 'Nothing to do here.';
-  const files = drawFiles(state, found);
-  return [heads2, groups, el('div', { className: 'shelf' }, el('section', {}, el('h3', { className: 'first' }, 'Progress'), nowBox, tab === 'extra' && drawPlanned(state.trims), el('div', { className: 'head' }, el('h3', {}, amount(list.length, 'title')), forAll(tab, state, found, list)), el('div', { className: 'seekers' }, hold(shelfSearch.box),
-    tab === 'all' && el('select', { className: 'clock', key: 'extra', 'aria-label': 'Which titles', onchange: event => { shownTitles = event.target.value; event.target.blur(); refresh(true); } }, Object.entries(SHOWN).map(([value, [text]]) => el('option', { value, selected: value === shownTitles }, text)))),
-  el('div', { className: 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
+  const files = drawFiles(state, found), planned = tab === 'extra' && drawPlanned(state.trims);
+  return [heads2, !wide.matches && groups, el('div', { className: 'shelf' }, el('section', { className: 'shelfleft' }, el('h3', { className: 'first' }, 'Progress'), nowBox, !wide.matches && planned, el('div', { className: 'head' }, el('h3', {}, amount(list.length, 'title')), forAll(tab, state, found, list)), el('div', { className: 'seekers' }, hold(shelfSearch.box),
+    ),
+  el('div', { className: list.length > 1 ? 'titlebox many' : 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
     for (const other of event.currentTarget.parentNode.children) other.removeAttribute('aria-current');
     event.currentTarget.setAttribute('aria-current', 'true');
   } }, el('div', {}, one.name, sub(one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
-  el('div', { className: 'anyfile' }, dropBox('Drop files for any title', '', dropAll, true)), files), wide.matches && right)];
+  el('div', { className: 'anyfile' }, dropBox('Drop files here, or click to choose', ['The app finds out which title each file is for', FILES], dropAll, true)), files), wide.matches && el('div', { className: 'shelfright' }, groups, right, planned))];
 }
 
 // One button for the whole list, where that makes sense
@@ -889,7 +888,7 @@ const sendFor = id => async ([file]) => {
   } catch (error) { say(error instanceof TypeError ? "The app doesn't answer" : error.message); }
   refresh(true);
 };
-const dropFor = (title, text) => dropBox(`${text}, or click to choose`, '', title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
+const dropFor = (title, text) => dropBox(`${text}, or click to choose`, FILES, title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
 
 function drawReview(title, entry, data, found) {
   const labels = data.labels.filter(one => one.title === title.id), refused = found.refused.includes(entry), waits = found.choose.includes(entry) || found.unsure.includes(entry), doubts = (entry && entry.doubts) || [];

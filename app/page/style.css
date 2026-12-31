@@ -409,6 +409,8 @@ select.clock { min-height: 32px; padding: 3px 8px; font-size: 14px; color: var(-
 .rows.asks { padding: 2px 20px; }
 .card + .card.steps3 { margin-top: 0; }
 .asks .drop, .under .drop { padding: 14px; }
+.anyfile .drop .up, .asks .drop .up, .under .drop .up { flex-direction: column; gap: 8px; }
+.drop .up + .sub { margin-top: 5px; }
 .gap2 { margin-top: 14px; }
 .links { margin: 13px 0; border-bottom: 1px solid var(--line); }
 .link { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto auto; gap: 14px; align-items: center; min-height: 50px; padding: 7px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -550,6 +552,17 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
 }
 @media (min-width: 1000px) {
   .shelf { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 0 40px; align-items: start; }
+  .groups { gap: 6px; margin-bottom: 26px; }
+  .groups a { flex: 1 1 auto; justify-content: center; padding: 0 7px; gap: 6px; font-size: 14px; }
+  .shelfleft { display: flex; flex-direction: column; height: calc(100vh - 158px); min-height: 560px; }
+  .shelfleft > * { flex: none; }
+  .shelfleft > .loose { flex: 0 1 auto; min-height: 84px; overflow-y: auto; }
+  .shelfleft .titlebox { flex: 0 1000 auto; min-height: 63px; display: flex; flex-direction: column; }
+  .shelfleft .many { min-height: 125px; }
+  .shelfleft .picks { flex: 0 1 auto; min-height: 0; max-height: none; }
+  .shelfleft .head { margin-top: 12px; }
+  .anyfile .drop { padding: 24px 18px 22px; }
+  .anyfile .drop svg { width: 30px; height: 30px; }
   .one h2 { font-size: 22px; line-height: 1.3; }
   .bar, main, .strip, .more { max-width: 1320px; padding-left: 32px; padding-right: 32px; }
   main { padding-top: 26px; }
@@ -580,3 +593,4 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
   .log .in { padding-left: 72px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (min-width: 1000px) and (min-height: 740px) { .shelfleft { position: sticky; top: 74px; } }

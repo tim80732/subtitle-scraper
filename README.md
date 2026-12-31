@@ -25,7 +25,7 @@ A subtitle that gets replaced is first copied to `backups` in the config folder 
 
 ## Library
 
-Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. All can also list only the titles with adverts inside a subtitle, which **Clean up** takes out.
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. A title with "Adverts inside" has them in its subtitle, and **Clean up** takes them out; search for "adverts" to list all of those.
 
 ### To do
 
@@ -38,7 +38,7 @@ Pick a title on the left. For a season you can press one or more episodes, and e
 | Extra tracks | Titles with sound or subtitles that you don't need, unticked already. They do no harm, so they aren't counted |
 | Errors | What went wrong, with a button to try again |
 
-**Not found** has what neither site has, with the day of the next try, and **Skipped** what you don't want to be asked about. **Drop files for any title** takes several files at once and finds out what each one is for.
+**Not found** has what neither site has, with the day of the next try, and **Skipped** what you don't want to be asked about. The box for files under the list takes several files at once (zip, rar, 7z, srt, ass or sup) and finds out which title each one is for.
 
 ### Trim tracks
 
