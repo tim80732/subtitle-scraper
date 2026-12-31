@@ -899,8 +899,8 @@ function drawReview(title, entry, data, found) {
 }
 
 const episodeOf = (title, label) => { const number = /^E\d+$/.exec(label || ''), season = /, season (\d+)$/.exec(title.name); return number ? (title.name.endsWith(', specials') ? 'S00' : season ? `S${season[1].padStart(2, '0')}` : '') + label : ''; };
-// How far a link is that the agent got. What the agent does can't be seen from here, so that stage has no percentage.
-const HANDED = ['Sent', 'Download', 'Compare', 'Added'], HANDED_AT = { wait: 1, late: 1, compare: 2, look: 2, problem: 2, added: 4 };
+// How far a link is that the agent got. What the agent does can't be seen from here, so until a file comes in, the next stage only blinks.
+const HANDED = ['Sent command', 'Received files', 'Compare', 'Added'], HANDED_AT = { wait: 1, late: 1, compare: 2, look: 2, problem: 2, added: 4 };
 const comparedPart = data => (data.library.flatMap(library => library.now).find(job => job.kind === 'reference') || {}).percent || 45;
 const comparing = data => page.querySelectorAll('.link .steps li:nth-child(3).doing').forEach(node => node.style.setProperty('--part', `${comparedPart(data)}%`));
 const handedWords = (sent, helper) => (sent.state === 'late' ? el('div', { className: 'sub am' }, `Nothing received yet. Look in your chat with ${helper || 'your agent'}`)
@@ -916,7 +916,7 @@ function drawLinks(title, entry, data, found) {
     return el('div', { className: 'link' }, el('span', { className: 'dim' }, one.episode || (title.film ? 'Movie' : 'Season')), el('span', { className: 'grow' }, one.title || one.about || one.label, sent && handedWords(sent, helper)), el('span', { className: 'dim' }, one.site),
       el('div', { className: 'bt' }, !done && site('Open', one.address, { className: 'button', key: 'open' + one.address, 'aria-label': `Open ${one.title || one.label} on ${one.site}` }),
         helper && !done && button(underWay(sent) ? 'Sent' : sent ? 'Send again' : `Send to ${helper}`, does(async () => { await call('api/agent/send', { title: title.id, link: one.address }); return `Sent to ${helper}`; }), { key: 'send' + one.address, disabled: taken(one) })),
-      sent && steps(HANDED, HANDED_AT[sent.state], underWay(sent) ? 'doing' : 'stuck', sent.state === 'compare' ? comparedPart(data) : 1));
+      sent && steps(innerWidth <= 620 ? ['Sent', 'Received', ...HANDED.slice(2)] : HANDED, HANDED_AT[sent.state], sent.state === 'wait' ? 'soon' : underWay(sent) ? 'doing' : 'stuck', sent.state === 'compare' ? comparedPart(data) : 1));
   };
   const about = r3.length ? r3[0].about : entry.hd.about;
   return el('div', { className: 'card asks' },

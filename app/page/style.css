@@ -135,6 +135,7 @@ time { color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
 .steps .doing, .steps .stuck { font-weight: 600; }
 .steps .doing::before { background: linear-gradient(90deg, var(--accent) var(--part), var(--line) var(--part)); }
 .steps .doing::after { border-color: var(--accent); animation: beat 1.4s ease-in-out infinite; }
+.steps .soon::after { border-color: var(--accent); animation: beat 1.4s ease-in-out infinite; }
 .steps .stuck::after { background: var(--warn); border-color: var(--warn); }
 .more { max-width: 880px; margin: auto; padding: 18px 20px 20px; max-height: 60vh; overflow: auto; border-top: 1px solid var(--line); display: flex; align-items: flex-start; gap: 24px; }
 .more dl { flex: 1; min-width: 0; margin: 0; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 14px 12px; align-items: baseline; }
@@ -535,7 +536,7 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
 }
 @media (max-width: 760px) {
   .link { grid-template-columns: 56px minmax(0, 1fr) auto; }
-  .link .bt { grid-column: 1 / -1; justify-content: flex-end; }
+  .link .bt, .link > .steps { grid-column: 1 / -1; justify-content: flex-end; }
   .picks { max-height: none; }
   .asks > .line { flex-wrap: wrap; justify-content: flex-end; }
   .asks > .line > .grow { flex-basis: 100%; }
