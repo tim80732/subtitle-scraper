@@ -6,7 +6,7 @@ many of them, the voices begin at one clear moment, while music and noise cancel
 
 A few short pieces of the sound are enough for that. Whether the breaks for adverts are the same, as they may not be in a series, shows the
 subtitle inside the video: it is made for exactly this version, even if all of it is a little early. Only if that leaves a doubt, or the pieces
-don't agree with each other, all of the sound is listened to. Other breaks or another speed are for the user to decide.
+don't agree with each other, all of the sound is listened to. Another frame rate is corrected, other breaks are for the user to decide.
 """
 import numpy
 
@@ -29,8 +29,8 @@ SAME = 0.25        # parts whose difference is smaller than this are one
 
 
 def edged(change, length):
-    """Whether a change isn't the same everywhere, because of another speed or other breaks for adverts."""
-    return bool(change.get("jumps")) or abs(change.get("speed", 1) - 1) * length >= DRIFT
+    """Whether the user has to decide about a change: other breaks for adverts, or a drift that isn't one of the usual frame rates."""
+    return bool(change.get("jumps")) or not change.get("speed_name") and abs(change.get("speed", 1) - 1) * length >= DRIFT
 
 
 def words(change):
@@ -149,7 +149,7 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
 
     rough: seconds by which it has to be moved to come near the voices, if that is known.
     series: it may have breaks for adverts. inside: the subtitle inside the video, which shows them. Without one, all of the sound has to.
-    state: ok, off (move all of it by change), breaks or speed (change has what each part needs), unsure.
+    state: ok, off (move all of it by change), speed (made for another frame rate, change corrects that), breaks (change has what each part needs), unsure.
     """
     lines = sorted((line for line in lines if line[1] > line[0]), key=lambda line: line[0])
     starts = firsts(lines) + rough

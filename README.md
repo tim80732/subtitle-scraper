@@ -59,7 +59,7 @@ On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in t
 - **How:** the app listens to ten pieces of two minutes and only looks at lines that come after a silence, because nothing else tells when a line should start. Averaged over many lines, the voices begin at one clear moment, while music and noise cancel out. That is exact to about 0.05 s and mostly takes less than a minute, for a large 4K film a few. Whether an episode has other ad breaks shows the subtitle inside the video, without any listening. That one isn't used for the exact timing, because it is often half a second early itself.
 - **What isn't off by the same everywhere** waits for you in To do, under Subtitle found. If the pieces don't agree, or an episode has nothing inside to compare with, the app listens to all of it first.
   - **Different ad breaks:** every part with how far off it is. Change the amounts if you like, and press Adjust.
-  - **Another speed:** right at the start and off at the end, or the other way round.
+  - **Another speed:** a drift that isn't one of the usual frame rates. Those (25, 24 and 23.976 fps) are corrected by themselves.
   - **Timing unclear:** too few lines, or voices that can't be told apart from the rest. Nothing is changed, and you can move it yourself. A new download is only moved then if it is more than 0.6 s away from the subtitle inside the video.
 - **Chinese that came with the video** is never moved by itself, and Check all timing leaves it out. If you tick it for a title, the app measures it and lets you decide.
 - What you left as it is, or took back, isn't asked about again. Checking everything once more only looks at files that changed.

@@ -515,13 +515,16 @@ class Engine:
         """(a download with the times that it should have, what the voices said about it and how it was moved). It stays as it is wherever that isn't clear."""
         found, moved_by = {"state": "ok"}, change
         if not exact:
+            speed = {"speed": change["speed"], "shift": 0, "jumps": []}  # a frame rate is known for sure, so the voices only have to tell the rest
+            raw = rewrite(raw, kind, Change(speed)) if speed["speed"] != 1 else raw
             try:
                 found = self.listened(full, timed(raw, kind), change["shift"])
             except (Trouble, RuntimeError) as error:
                 print(f"timing not measured: {full}: {error}", flush=True)
                 found = {"state": "unsure"}
-            moved_by = found["change"] if found["state"] in ("ok", "off") else change if found["state"] == "unsure" and abs(change["shift"]) > FAR else {}
-        return rewrite(raw, kind, Change(moved_by)), {**found, "state": "ok" if found["state"] == "off" else found["state"], "moved": moved_by}
+            moved_by = found["change"] if found["state"] in ("ok", "off", "speed") else {**change, "speed": 1} if found["state"] == "unsure" and abs(change["shift"]) > FAR else {}
+            return rewrite(raw, kind, Change(moved_by)), {**found, "state": "ok" if found["state"] in ("off", "speed") else found["state"], "moved": {**moved_by, "speed": moved_by.get("speed", 1) * speed["speed"]}}
+        return rewrite(raw, kind, Change(moved_by)), {**found, "moved": moved_by}
 
     def remove(self, relative, body):
         """Take back a download that was added, and put what it replaced in its place again."""

@@ -23,7 +23,7 @@ from store import Store
 from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chinese_name, original_name, season_in_chinese, suitable
 from subs import CREDIT, parse, rewrite
 from timing import clock, compare, long_gap
-from voices import Change
+from voices import SPEEDS, Change
 
 DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True, "trim_new": False, "trim_at": "02:00"}
 REVIEWS = 3                 # how often the LLM gets other lines of a download when it isn't sure
@@ -917,7 +917,7 @@ class App:
             return f"{len(good)} of {count} fit"
         if not good:
             return "Doesn't fit"
-        return "Fits" if not self.edged(good[0]) else "Other ad breaks" if good[0].get("jumps") else "Another speed"
+        return "Other ad breaks" if good[0].get("jumps") else "Another speed" if self.edged(good[0]) else "Speed corrected" if good[0].get("speed_name") else "Fits"
 
     def episodes_in(self, title, current, run=0):
         """What the page shows about the episodes of a run, by default the one that is open. look: ok, now, look for one that the user has to decide about, or empty."""
@@ -1013,7 +1013,7 @@ class App:
 
     @staticmethod
     def edged(result):
-        """It has other breaks for adverts than the video, or another speed. Then the user decides."""
+        """It has other breaks for adverts than the video, or drifts in an unusual way. Then the user decides."""
         return lead.edged(result, result["ends"])
 
     @staticmethod
@@ -1674,7 +1674,7 @@ class App:
             self.settle_run(title.id, {"up": "Your file", "own": "The file you have"}.get(folder.split("-")[0], about["heading"]) + " " + kinds, self.fit_words(title, chosen, len(wanted)), "Agrees" if agreed else "Not used" if alone else "Chosen by you")
             for path, result in chosen.items():
                 exact = self.edged(result)
-                change = {"speed": result["speed"], "shift": result["shift"], "jumps": result.get("jumps") or []} if exact else {"speed": 1.0, "shift": round(Change(result)(result["ends"] / 2) - result["ends"] / 2, 3), "jumps": []}
+                change = {"speed": result["speed"], "shift": result["shift"], "jumps": result.get("jumps") or []} if exact else {"speed": (speed := SPEEDS[result.get("speed_name") or ""]), "shift": round(Change(result)(result["ends"] / 2) - speed * result["ends"] / 2, 3), "jumps": []}
                 change = lead.tuned(change, shifts) if shifts else change
                 data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], Change({}))
                 digest = hashlib.sha256(data).hexdigest()
@@ -2354,7 +2354,7 @@ class App:
             self.swept()
         if row[1]:
             self.store.set("checked", {"path": path, "at": time.time()})
-        if message["ok"] and message.get("state") == "off" and not message.get("own"):  # it can be undone in the history
+        if message["ok"] and message.get("state") in ("off", "speed") and not message.get("own"):  # it can be undone in the history
             self.send_fix(server, path)
         self.nudge()
 
