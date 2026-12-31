@@ -102,10 +102,10 @@ class SignIn:
         self.client, self.state, self.why, self.servers = client, "waiting", "", []
         pin = self.ask("POST", "/pins", strong="true")
         self.number, code = pin["id"], pin["code"]
-        self.link = f"{PAGE}#?" + urllib.parse.urlencode({"clientID": client, "code": code, "context[device][product]": "Subtitle Scraper"})
+        self.link = f"{PAGE}#?" + urllib.parse.urlencode({"clientID": client, "code": code, "context[device][product]": "ZHanter"})
 
     def ask(self, method, place, token="", **query):
-        headers = {"Accept": "application/json", "X-Plex-Product": "Subtitle Scraper", "X-Plex-Client-Identifier": self.client, **({"X-Plex-Token": token} if token else {})}
+        headers = {"Accept": "application/json", "X-Plex-Product": "ZHanter", "X-Plex-Client-Identifier": self.client, **({"X-Plex-Token": token} if token else {})}
         request = urllib.request.Request(f"{ACCOUNT}{place}" + ("?" + urllib.parse.urlencode(query) if query else ""), method=method, headers=headers)
         with urllib.request.urlopen(request, timeout=30) as answer:
             return json.loads(answer.read())

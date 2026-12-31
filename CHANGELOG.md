@@ -5,6 +5,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 
 ## 1.4.0, not released yet
 
+- **A new name: ZHanter**, from zh-Hant, the code for Traditional Chinese, and hunter. Before, it was called Subtitle Scraper. Settings and history stay.
 - **Library** takes the place of To do and Tools: what runs now and every title on the left, and for the chosen one its episodes and, under All, three steps with one
   Start button: trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
 - **For some episodes only**: press the ones you mean, and all three steps are only for those.

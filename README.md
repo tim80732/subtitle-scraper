@@ -1,4 +1,6 @@
-# Subtitle Scraper
+# <img src="app/page/icon.png" width="36" align="top" alt=""> ZHanter
+
+**zh-Hant + er**, said like *hunter*: it hunts down Traditional Chinese subtitles, and gets them right on time.
 
 Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next to every film and episode in a Plex or Jellyfin library.
 
@@ -209,7 +211,7 @@ An assistant on your network can see what is pending and hand in files. Like the
 
 ## Limits
 
-- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds, and the list of files on the pages of the best results, so that you aren't sent to a file from Hong Kong; its download pages are never opened, because the site asks programs to stay out of them. Zimuku asks programs to stay out altogether, so it is only linked. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
+- r3sub gets one request every 5 seconds, openly as this app. If it asks for a break, the app waits. SubHD's search page is read when r3sub has nothing good, one page every 6 seconds, and the list of files on the pages of the best results, so that you aren't sent to a file from Hong Kong; its download pages are never opened, because the site asks programs to stay out of them. If r3sub only lets browsers in, the app waits too, unless FlareSolverr is set up on the Settings page: then FlareSolverr's browser opens that page once, and the app goes on with its cookies and browser name, at the same pace. Cloudflare ties those cookies to your internet address, so use a FlareSolverr on the same connection as the app, not behind a VPN the app doesn't use. Subtitles belong to their makers, so only download what you may use.
 - Labels can only be corrected in `.mkv` files, and only those can be trimmed.
 - Without any subtitle in the video, timing is compared with the sound, in English if the video has that. That takes one full read of the video, and only happens when a download has something for it. If there is one, a few minutes of sound are read to check it.
 - A downloaded PGS gets an empty entry at 0:00, because Plex otherwise shows it too early when it converts the video.

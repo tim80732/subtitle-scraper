@@ -54,7 +54,7 @@ class Elsewhere(str):
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "Subtitle-Scraper", "", 90
+    protocol_version, server_version, sys_version, timeout = "HTTP/1.1", "ZHanter", "", 90
     app = engine = hook = None
 
     def log_message(self, *_):
@@ -159,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return Elsewhere(app.sign_in())
             except Unusable as error:
-                return f"<!doctype html><meta charset=utf-8><title>Subtitle Scraper</title><p>{error}. Close this tab and try again.".encode(), TYPES[".html"]
+                return f"<!doctype html><meta charset=utf-8><title>ZHanter</title><p>{error}. Close this tab and try again.".encode(), TYPES[".html"]
         name = "index.html" if path == "/" else path[1:]
         if name in os.listdir(PAGE):
             with open(os.path.join(PAGE, name), "rb") as f:
@@ -360,7 +360,7 @@ def main():
     engine.start()
     threading.Thread(target=ai.start, daemon=True).start()
     threading.Thread(target=work, args=(engine, app), daemon=True).start()
-    print(f"Subtitle Scraper is ready on port {PORT}", flush=True)
+    print(f"ZHanter is ready on port {PORT}", flush=True)
     web.serve_forever()
 
 

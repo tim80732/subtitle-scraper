@@ -10,7 +10,7 @@ import uuid
 
 from service import Service
 
-PROMPT = "Get the Chinese subtitles for {title}, {episodes}.\nTaiwan version only.\n\n{downloadlink}\n\nHand the files in to Subtitle Scraper when you have them."
+PROMPT = "Get the Chinese subtitles for {title}, {episodes}.\nTaiwan version only.\n\n{downloadlink}\n\nHand the files in to ZHanter when you have them."
 NAMES = ("title", "episodes", "downloadlink", "version")
 LONGEST = 4000  # letters in a prompt
 
@@ -46,7 +46,7 @@ class Agent(Service):
     def post(self, event, **more):
         """Signed together with the time, so that nobody can send it once more later."""
         body, now, ident = json.dumps({"event_type": event, **more}, ensure_ascii=False).encode(), str(int(time.time())), uuid.uuid4().hex
-        headers = {"Content-Type": "application/json", "User-Agent": "Subtitle-Scraper", "X-Request-ID": ident}
+        headers = {"Content-Type": "application/json", "User-Agent": "ZHanter", "X-Request-ID": ident}
         if self.key():
             headers.update({"X-Webhook-Timestamp": now, "X-Webhook-Signature-V2": hmac.new(self.key().encode(), f"{now}.".encode() + body, hashlib.sha256).hexdigest()})
         with self.open(urllib.request.Request(self.address, body, headers), timeout=20) as answer:

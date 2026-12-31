@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 
 SITE = "https://r3sub.com"
-AGENT = "Subtitle-Scraper/1.0 (personal tool)"
+AGENT = "ZHanter/1.0 (personal tool)"
 PAUSE = 5              # seconds between two requests
 BIGGEST = 200 << 20    # no subtitle download is anywhere near this big
 FRESH = 1800           # seconds that a page is used again, for the next season or episode of the same show

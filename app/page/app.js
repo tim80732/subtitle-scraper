@@ -41,7 +41,6 @@ const site = (name, address, props) => el('a', { href: address, target: '_blank'
 const SITES = {
   r3sub: title => 'https://r3sub.com/search.php?s=' + encodeURIComponent(title.imdb || title.search),
   SubHD: title => 'https://subhd.tv/search/' + encodeURIComponent(title.chinese || title.imdb || title.search),
-  Zimuku: title => 'https://zimuku.org/search?q=' + encodeURIComponent(title.chinese || title.search),
 };
 const search = (name, title, props) => site(name, SITES[name](title), { key: name + title.id, 'aria-label': `Find ${title.name} on ${name}`, ...props });
 
@@ -123,7 +122,7 @@ async function refresh(force) {
     }
     if (name === 'home') drawNow(data);
     if (name === 'library') { drawNow(data.state); comparing(data.state); }
-    if (rest.length && data.name) document.title = `${data.name} · Subtitle Scraper`;
+    if (rest.length && data.name) document.title = `${data.name} · ZHanter`;
     if (name === 'library' || data.counts) everywhere(name === 'library' ? data.state : data);
   } catch (error) {
     if (at !== location.hash) return;
@@ -145,7 +144,7 @@ function everywhere(data) {
   const { action } = sorted(data), badge = document.querySelector('#action');
   badge.textContent = action;
   badge.hidden = !action;
-  if (!route()[1].length || route()[0] === 'library') document.title = (action ? `(${action}) ` : '') + 'Subtitle Scraper' + (data.name && ` · ${data.name}`);
+  if (!route()[1].length || route()[0] === 'library') document.title = (action ? `(${action}) ` : '') + 'ZHanter' + (data.name && ` · ${data.name}`);
   document.querySelector('#server').textContent = data.name;
   drawWork(data);
 }
@@ -702,7 +701,7 @@ function drawUpload(title) {
     (title.hd.links || []).length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, `On SubHD (${title.hd.about}): `, title.hd.links.map((link, n) => [n > 0 && ', ', site(link.label, link.address, { key: link.address, title: link.title })])),
     title.offers.length > 0 && el('p', { className: 'sub', style: 'margin-top:16px' }, 'Your browser can download these from r3sub: ',
       title.offers.map((offer, n) => [n > 0 && ', ', offerLink(offer, offer.about)])),
-    el('p', { className: 'sub', style: 'margin-top:16px' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title))];
+    el('p', { className: 'sub', style: 'margin-top:16px' }, 'Search by hand on ', search('r3sub', title), ' or ', search('SubHD', title))];
 }
 
 // --- which Chinese is this? -------------------------------------------------------------------
@@ -983,7 +982,7 @@ function drawLinks(title, entry, data, found) {
 function drawNothing(title, entry, found, tab) {
   const lost = found.lost.includes(entry), skipped = found.skipped.includes(entry);
   return (lost || skipped) && card2(lost ? 'Nothing found' : 'Skipped', [lost ? entry.note : `It is not searched or counted${tab === 'all' ? '. Tick Find subtitle to take it back' : ''}`, lost && entry.again > 0 && `Next try ${when(entry.again)}`],
-    el('div', { className: 'bt' }, search('SubHD', { ...entry, ...title }, { className: 'button' }), search('Zimuku', { ...entry, ...title }, { className: 'button' }),
+    el('div', { className: 'bt' }, search('SubHD', { ...entry, ...title }, { className: 'button' }),
       tab !== 'all' && button(lost ? 'Search again' : 'Take back', does(async () => { await call('api/begin', { title: title.id, find: true }); return SEARCHING; }), { className: 'main', key: 'back' + title.id })), el('div', { className: 'gap2' }, dropFor(title, 'Drop a subtitle here')));
 }
 
@@ -1018,7 +1017,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
     el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: `sub ${first ? 'am' : title.tracks && !title.tracks.count ? 'gn' : ''}` }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && !only && chevron());
   // 2. subtitle
   const missing = part.filter(one => !one.chinese).length, findWords = busy ? 'Searching' : !missing ? 'Has Chinese' : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
-  const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
+  const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ' or ', search('SubHD', title)));
   const lines = part.reduce((sum, one) => sum + one.adverts, 0), dirty = part.filter(one => one.adverts), tidy = lines > 0 && [tick('Clean up', dirty.length > 1 ? `Adverts or names inside ${amount(dirty.length, 'episode')}` : 'Adverts or names inside', 'am', 'clean', false, event => set({ clean: event.target.checked })), el('div', { className: 'under' }, advertLines(dirty[0].advert_lines))];
   // 3. timing
   const count = (...names) => files.filter(one => names.includes(one.timing.state)).length, asks = count('off', 'breaks', 'speed', 'unsure', 'inside'), failed = count('failed'), fine = count('ok', 'fixed', 'left'), own = count('own'), rest = files.length - asks - failed - fine - own;
@@ -1219,8 +1218,7 @@ function drawSettings(data) {
       el('h3', {}, 'Where to search'),
       el('div', { className: 'rows' },
         setting('r3sub', ['Searched by the app, one page every 5 seconds. When r3sub only lets browsers download, you get a direct link to the best match'], check('r3sub', options.r3sub, on => ({ r3sub: on }))),
-        setting('SubHD', ['Searched when r3sub has nothing good. The site only lets people download, so you get a link to the best match, and the app does the rest with the file'], check('subhd', options.subhd, on => ({ subhd: on }))),
-        row('Zimuku', '', ["Doesn't let apps in at all, so you search and download there. The app does the rest with the file"], tag('By hand')))),
+        setting('SubHD', ['Searched when r3sub has nothing good. The site only lets people download, so you get a link to the best match, and the app does the rest with the file'], check('subhd', options.subhd, on => ({ subhd: on }))))),
     part('half', el('h3', {}, 'Connected apps'),
       el('div', { className: 'rows' },
         app('LLM', 'Checks that the words of a subtitle are right', tag(...(AI_STATES[ai.state] || [ai.state, 'bad'])), () => drawAI(ai)),
