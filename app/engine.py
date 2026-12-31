@@ -245,8 +245,9 @@ class Engine:
         self.sounds(relative, full, stamp)
         if new != old:
             self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?)", relative, *new)
-        return {"path": relative, "stamp": stamp, "zh": have["zh"], "en": have["en"], "problem": problem, "unsaved": unsaved,
-                "inside": any(kind == "zh" for _, kind in inside), "own": have["zh"] == "file" and any(kind == "zh" for _, kind in inside) and not self.downloaded(relative), "marks": self.markings(full, relative, beside), "ask": self.question(relative, tracks, known, have["zh"])}
+        own = have["zh"] == "file" and any(kind == "zh" for _, kind in inside) and not self.downloaded(relative)  # it came with the video, so the app doesn't look for faults in it
+        return {"path": relative, "stamp": stamp, "zh": have["zh"], "en": have["en"], "problem": "" if own else problem, "unsaved": unsaved,
+                "inside": any(kind == "zh" for _, kind in inside), "own": own, "marks": self.markings(full, relative, beside), "ask": self.question(relative, tracks, known, have["zh"])}
 
     def downloaded(self, relative):
         """Whether the Chinese file next to a video was put there by the app, and not saved from the video."""
