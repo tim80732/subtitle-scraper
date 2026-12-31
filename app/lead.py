@@ -152,8 +152,8 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
     state: ok, off (move all of it by change), speed (made for another frame rate, change corrects that), breaks (change has what each part needs), unsure.
     """
     lines = sorted((line for line in lines if line[1] > line[0]), key=lambda line: line[0])
-    starts = firsts(lines) + rough
-    if len(starts) >= FEWEST and (not series or inside and inside["kind"] == "lines" and same_breaks(inside, lines)):
+    starts, told_same = firsts(lines) + rough, bool(series and inside and inside["kind"] == "lines" and same_breaks(inside, lines))
+    if len(starts) >= FEWEST and (told_same or not series):
         found, pieces, more = [], [], after_pause(lines, 0.7) + rough  # one piece has few lines after a silence, so shorter pauses count there
         for begin in spots(starts):
             voice = numpy.log10(loudness(path, run, max(0, begin), LONG)[:, 0] + 30)
@@ -162,7 +162,12 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
         lead = told(found)
         if lead is not None and agree(pieces, lead):
             return simple(rough + lead)
-    return whole(from_sound(path, run_all or run), lines)
+    sound = from_sound(path, run_all or run)
+    found = whole(sound, lines)
+    if found["state"] == "breaks" and told_same:  # a few lines in a noisy part can seem to be anywhere, but the subtitle inside knows better
+        lead = told(around(unpack(sound["voice"]), firsts(lines)))
+        found = {"state": "unsure"} if lead is None else simple(lead)
+    return found
 
 
 def loose(found):

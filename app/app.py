@@ -448,6 +448,14 @@ class App:
                 self.tell(server, path)
             if about.get("new") and not row["zh"]:
                 self.arrived(title)
+        elif kind == "renew" and ok:  # the video was replaced under the same name
+            words = " and ".join({"zh": "Chinese", "en": "English"}[language] for language in message["saved"])
+            if words:
+                self.event(server, path, f"{words} saved from the video, which was replaced", "ok")
+                self.forget_check(server, path)
+                self.tell(server, path)
+            if message["had"] and row["zh"] == "file" and "zh" not in message["saved"]:  # it was made for the old one
+                self.check_timing(path=path)
         elif kind == "reference" and ok:
             body = {name: value for name, value in message["reference"].items() if name != "current"}
             self.store.write("INSERT OR REPLACE INTO refs VALUES(?, ?, ?, ?, ?)", server, path, message["stamp"], body["source"], json.dumps(body))

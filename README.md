@@ -62,6 +62,7 @@ On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in t
   - **Another speed:** a drift that isn't one of the usual frame rates. Those (25, 24 and 23.976 fps) are corrected by themselves.
   - **Timing unclear:** too few lines, or voices that can't be told apart from the rest. Nothing is changed, and you can move it yourself. A new download is only moved then if it is more than 0.6 s away from the subtitle inside the video.
 - **Chinese that came with the video** is never moved by itself, and Check all timing leaves it out. If you tick it for a title, the app measures it and lets you decide.
+- If a video is replaced by another one with the same name, its built-in subtitles are saved again, and one that was added is checked once by itself.
 - What you left as it is, or took back, isn't asked about again. Checking everything once more only looks at files that changed.
 - **Or adjust it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
 

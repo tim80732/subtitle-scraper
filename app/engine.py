@@ -148,7 +148,7 @@ class Engine:
         if kind == "reference":  # only the latest question is still waited for
             for ident in waiting:
                 self.store.write("DELETE FROM jobs WHERE id = ?", ident)
-        elif kind in ("save", "scan", "identify", "relabel", "trim", "trimnew", "check") and waiting:
+        elif kind in ("save", "renew", "scan", "identify", "relabel", "trim", "trimnew", "check") and waiting:
             return
         self.store.write("INSERT INTO jobs(kind, path, body) VALUES(?, ?, ?)", kind, path, json.dumps(command))
 
@@ -228,6 +228,8 @@ class Engine:
         if old and old[0] == stamp:
             tracks, known, (tried, pair, problem) = json.loads(old[1]), json.loads(old[2]), old[3:]
         else:
+            if old and old[0].split(":")[0] != stamp.split(":")[0]:  # another video under the same name. What the app does to a video itself is noted at once
+                self.accept({"kind": "renew", "path": relative, "before": self.came_with(relative, json.loads(old[1]), json.loads(old[2]))})
             tracks, known, tried, pair, problem = list_tracks(full), {}, "", "", ""
             self.store.write("DELETE FROM labels WHERE path = ? AND state IN ('waiting', 'failed', 'unsure')", relative)
             self.store.write("UPDATE labels SET state = 'old' WHERE path = ? AND state = 'done'", relative)  # that was another video
@@ -248,6 +250,17 @@ class Engine:
         own = have["zh"] == "file" and any(kind == "zh" for _, kind in inside) and not self.downloaded(relative)  # it came with the video, so the app doesn't look for faults in it
         return {"path": relative, "stamp": stamp, "zh": have["zh"], "en": have["en"], "problem": "" if own else problem, "unsaved": unsaved,
                 "inside": any(kind == "zh" for _, kind in inside), "own": own, "marks": self.markings(full, relative, beside), "ask": self.question(relative, tracks, known, have["zh"])}
+
+    def came_with(self, relative, tracks, known):
+        """The languages whose files next to a video were saved from it, by the tracks that it had."""
+        found = {self.kind(track, known) for track in tracks if track["codec"] in TEXT}
+        return [language for language in ("zh", "en") if language in found and not (language == "zh" and self.downloaded(relative))]
+
+    def renew(self, relative, body):
+        """The video was replaced by another one with the same name: save its own subtitles in place of those from the old one. Any other file stays."""
+        beside = self.beside(relative)
+        old = {language: beside[language] for language in body["before"] if beside[language]}
+        return {**self.save(relative, {"old": old}), "had": bool(beside["zh"])}
 
     def downloaded(self, relative):
         """Whether the Chinese file next to a video was put there by the app, and not saved from the video."""
@@ -387,7 +400,8 @@ class Engine:
         if (body.get("about") or {}).get("new") and not self.save_new:
             return {"saved": [], "video": row}
         stamp, (tracks, known) = row["stamp"], self.tracks_of(relative)
-        todo, saved, learned = self.todo(tracks, known, self.beside(relative)), [], {}
+        old = body.get("old") or {}  # files from an earlier version of the video, which make place for new ones
+        todo, saved, learned = self.todo(tracks, known, {language: [] if language in old else names for language, names in self.beside(relative).items()}), [], {}
         if todo:
             wanted = [t for _, _, usable in todo for t in usable]
             texts = self.by_index(full, wanted) or self.by_reading(full, wanted, len(tracks))
@@ -413,7 +427,7 @@ class Engine:
                     change = self.change_of(relative, stamp) if language == "en" else None
                     if change:
                         raw = rewrite(raw, kind, Change(change))
-                    self.place(relative, label, kind, raw)
+                    self.place(relative, label, kind, raw, old.get(language, ()))
                     saved.append(language)
         with self.row:
             _, known = self.tracks_of(relative)
@@ -1130,7 +1144,7 @@ class Engine:
             "quick": {"first": "changing which sound plays first", "look": "reading a few subtitle pictures",
                       "peek": "reading a few subtitle pictures", "label": "updating", "clean": "cleaning up a subtitle", "retime": "correcting the timing of a subtitle", "remove": "taking a subtitle back", "undo": "putting the old label back", "forget": "stopping"},
             "labels": {"identify": "finding out which Chinese it has", "relabel": "correcting a label"},
-            "slow": {"check": "checking the timing of a subtitle", "trimnew": "leaving out tracks", "trim": "leaving out tracks", "save": "saving built-in subtitles", "reference": "finding out when people talk"}}
+            "slow": {"check": "checking the timing of a subtitle", "trimnew": "leaving out tracks", "trim": "leaving out tracks", "save": "saving built-in subtitles", "renew": "saving the subtitles of a video that was replaced", "reference": "finding out when people talk"}}
 
     def run(self, arguments, program="ffmpeg", size=0, stage="", share=(0, 100)):
         """Run ffmpeg or mkvmerge at low priority and return what it prints. The percentage is how much of the video was read.

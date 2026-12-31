@@ -16,6 +16,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Timing follows one simple rule**: a subtitle whose lines appear 0 to 0.25 s before the voices, as on Blu-rays, is never touched, and one that is clearly outside is moved as a whole.
   Only the voices count, after a silence. Before, a download was moved to go with the subtitle inside the video, which is often early itself, so that some good ones got worse.
 - **Different ad breaks and unclear timing** wait for you in To do. You see how far off each part is, can change it, and correct it with one press.
+- **A video that is replaced under the same name** no longer keeps the subtitles of the old one: its own are saved again, and one that was added is checked.
 - **Chinese that came with the video** is never moved by itself. Check all timing leaves it out.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
 - The words below the three steps are green if all is well and yellow if something isn't.
