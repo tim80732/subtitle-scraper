@@ -110,11 +110,12 @@ const does = work => async event => {
   };
   tell((DOING.find(([start]) => start.test(name)) || [0, name])[1]);
   if (mine) refresh(true);  // the list says it as well
-  let result, wrong = '';
+  let result, wrong = '', about = '';
   try {
     [result] = await Promise.all([work(tell), pause(400)]);  // long enough to be seen
   } catch (error) {
     wrong = error instanceof TypeError ? "The app doesn't answer" : error.message;
+    about = error.about;
   }
   working.delete(key);
   for (const other of locked) other.disabled = false;
@@ -129,7 +130,7 @@ const does = work => async event => {
   if (mine) running.delete(id);
   const now = mine && !kept && page.querySelector(`.one[data-title="${id}"]`);
   if (now && now.dataset.tab === mine.tab) kept = mine;  // the user was somewhere else meanwhile, and is back
-  if (mine && kept === mine && (wrong || result && result.done)) Object.assign(mine, wrong ? { wrong } : result);
+  if (mine && kept === mine && (wrong || result && result.done)) Object.assign(mine, wrong ? { wrong, about } : result);
   else {
     if (kept === mine) kept = null;
     const words = wrong || (typeof result === 'string' ? result : result && result.done && `${result.done}. ${result.text}`);
@@ -984,7 +985,7 @@ function drawOne(title, tab, data, found) {
 }
 
 // What came of the last click
-const drawOutcome = ({ done, text, wrong, about }) => el('div', { className: 'card asks' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, wrong ? el('div', { className: 'amber' }, large(wrong)) : text, sub(wrong ? 'You can try it again' : about)),
+const drawOutcome = ({ done, text, wrong, about }) => el('div', { className: 'card asks' }, el('div', { className: 'line' }, el('div', { className: 'grow' }, wrong ? el('div', { className: 'amber' }, large(wrong)) : text, sub(wrong ? about || 'You can try it again' : about)),
   !wrong && el('div', { className: 'bt' }, el('span', { className: 'ready' }, `\u2713 ${done}`), el('a', { className: 'button', href: '#/history', key: 'outcome' }, 'See in History'))));
 
 // --- what is waiting for the user about a title, above the three steps
@@ -1000,6 +1001,68 @@ const sendFor = id => async ([file]) => {
   refresh(true);
 };
 const dropFor = (title, text) => dropBox(`${text}, or click to choose`, FILES, title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
+
+// A file that is dropped on a title goes to the app right away, and waits there until the user presses Start
+const lots = {};  // by title: [{name, size, at: how much is there, ref: what the app calls it, wrong, stop}]
+function send(title, file, one) {  // fetch() can't tell how far it is
+  return new Promise((good, bad) => {
+    const request = new XMLHttpRequest();
+    one.stop = () => request.abort();
+    request.open('POST', `api/stage?title=${title}&name=${encodeURIComponent(file.name)}`);
+    request.setRequestHeader('X-Scraper', '1');
+    request.upload.onprogress = event => {
+      one.at = event.lengthComputable ? Math.min(99, Math.round(100 * event.loaded / event.total)) : 0;
+      for (const node of page.querySelectorAll('.filed .far')) if (node.dataset.far === one.key) node.textContent = `Uploading, ${one.at}%`;
+    };
+    request.onerror = () => bad(new Error("The app doesn't answer"));
+    request.onabort = () => bad(new Error('Stopped'));
+    request.onload = () => {
+      let told = {};
+      try { told = JSON.parse(request.responseText); } catch { /* no answer of the app */ }
+      if (request.status === 200) good(told); else bad(new Error(told.error || `The app answered with error ${request.status}`));
+    };
+    request.send(file);
+  });
+}
+const lose = one => { if (one.ref) call('api/unstage', { id: one.ref }).catch(() => {}); else if (one.stop) one.stop(); };
+const collect = title => async files => {
+  const lot = (title.film ? files.slice(0, 1) : files).map((file, n) => ({ file, name: file.name, size: file.size, at: 0, key: `${title.id} ${Date.now()} ${n}` }));
+  if (!lot.length) return;
+  (lots[title.id] || []).forEach(lose);
+  lots[title.id] = lot;
+  delete wishes[title.id];
+  refresh(true);
+  for (const one of lot) {
+    if (!lots[title.id] || !lots[title.id].includes(one)) continue;  // taken out meanwhile
+    try {
+      if (one.size > BIGGEST) throw new Error('That file is too big for a subtitle');
+      const [{ id }] = await Promise.all([send(title.id, one.file, one), pause(400)]);
+      one.ref = id;
+    } catch (error) { one.wrong = error.message; }
+    delete one.file;
+    if (!lots[title.id] || !lots[title.id].includes(one)) lose(one);
+    refresh(true);
+  }
+};
+function drawLot(id) {
+  const out = one => () => { lose(one); lots[id] = lots[id].filter(other => other !== one); if (!lots[id].length) delete lots[id]; refresh(true); };
+  return lots[id].map(one => {
+    const far = el('div', { className: one.wrong ? 'sub am' : 'sub far' }, one.wrong || (one.ref ? `${bytes(one.size)}, ready` : `Uploading, ${one.at}%`));
+    far.dataset.far = one.key;
+    return el('div', { className: 'line filed' }, el('div', { className: 'grow' }, one.name, far), !one.ref && !one.wrong && el('i', { className: 'spin' }), button('Remove', out(one), { key: 'out' + one.key, 'aria-label': `Remove ${one.name}` }));
+  });
+}
+// Wait until the app has checked these files and put them next to the videos
+async function swapped(number, fresh) {
+  for (;;) {
+    const told = await call('api/swap?id=' + number);
+    if (told.state === 'run' && told.paused) return 'It waits until you let the app read videos again';
+    if (told.state === 'look') return "It isn't clear that your file fits, so have a look at it";
+    if (told.state === 'done') return { done: fresh ? 'Added' : 'Replaced', text: told.count > 1 ? `${told.count} episodes have your subtitles now` : 'Your subtitle is in place', about: told.look ? `${amount(told.look, 'episode')} to look at` : '' };
+    if (told.state !== 'run') throw Object.assign(new Error(told.text), { about: fresh ? '' : 'The subtitle you have stays' });
+    await pause(1000);
+  }
+}
 
 // Timing that the app doesn't correct by itself. moves: what the user chose for each part of a video
 const moves = {}, sideOf = shift => (shift > 0 ? 'early' : 'late');
@@ -1023,10 +1086,10 @@ function advertSets(part) {
   return [...sets.values()];
 }
 
-function drawAdverts(sets, on, toggle) {
-  return sets.map(set => el('div', { className: 'adverts' }, set.episodes[0].short && el('div', { className: 'sub' }, set.episodes.length > 8 ? amount(set.episodes.length, 'episode') : set.episodes.map(one => one.short).join(', ')),
+function drawAdverts(sets, on, toggle, off) {
+  return sets.map(set => el('div', { className: 'strays' }, set.episodes[0].short && el('div', { className: 'sub' }, set.episodes.length > 8 ? amount(set.episodes.length, 'episode') : set.episodes.map(one => one.short).join(', ')),
     set.lines.length ? [el('div', { className: 'track top' }, el('span', {}, 'Line'), el('span', {}, 'Remove')), set.lines.map(([at, words], n) => el('label', {}, el('time', {}, minutes(at)), el('span', {}, words.replace(/\{[^}]*\}/g, '').replace(/\n/g, ' / ')),
-      el('input', { type: 'checkbox', checked: on(set, n), key: `advert${set.key}${n}`, 'aria-label': `Remove ${words}`, onchange: event => toggle(set, n, event.target.checked) })))] : sub('It is an ASS file. Clean up saves it as SRT, which every player can show')));
+      el('input', { type: 'checkbox', checked: on(set, n), disabled: Boolean(off), key: `stray${set.key}${n}`, 'aria-label': `Remove ${words}`, onchange: event => toggle(set, n, event.target.checked) })))] : sub('It is an ASS file. Clean up saves it as SRT, which every player can show')));
 }
 
 function drawTiming(one) {
@@ -1122,58 +1185,66 @@ function drawSteps(title, tab, data, lacking, some, dropped, outcome) {
   const { id } = title, only = ONLY[tab];
   if (only === 'find' && (!lacking || data.unsaved[id])) return null;
   const review = tab === 'found';  // there it is only about what has adverts, so that is ticked at first
-  const wish = only ? { find: only === 'find', fix: false, shift: 0, clean: false } : { find: false, fix: false, shift: 0, ...wishes[id], ...(review ? { fix: false, shift: 0 } : {}) }, part = some.length ? some : title.episodes, files = part.filter(one => one.file);
+  const lot = only !== 'trim' && lots[id], loading = lot && lot.some(one => !one.ref && !one.wrong), ready = lot && !loading && lot.some(one => one.ref);
+  const wish = lot ? { find: false, fix: false, shift: 0, clean: false } : only ? { find: only === 'find' && (wishes[id] || {}).find !== false, fix: false, shift: 0, clean: false } : { find: false, fix: false, shift: 0, ...wishes[id], ...(review ? { fix: false, shift: 0 } : {}) }, part = some.length ? some : title.episodes, files = part.filter(one => one.file);
   const set = change => { wishes[id] = { ...wish, ...change }; asking.delete(id); refresh(true); }, busy = title.busy;
-  const tick = (name, details, tone, key, off, onchange) => el('label', { className: 'step' }, el('div', { className: 'grow' }, name, el('div', { className: `sub ${tone}` }, details)), el('input', { type: 'checkbox', checked: key === 'clean' ? cleaning : wish[key], disabled: off, key: key + id, 'aria-label': name, onchange }));
+  const tick = (name, details, tone, key, off, onchange) => el('label', { className: 'step' }, el('div', { className: 'grow' }, name, el('div', { className: `sub ${tone}` }, details)), el('input', { type: 'checkbox', checked: key === 'clean' ? cleaning : wish[key], disabled: Boolean(off || lot), key: key + id, 'aria-label': name, onchange }));
   // 1. tracks
   const tracks = only === 'find' || review ? { count: 0, gone: [], add: [], videos: 0 } : tracksOf(title, tab === 'extra'), { plan } = tracks, unfold = 'tracks' + id, first = title.tracks && title.tracks.first, open = only === 'trim' || opened.has(unfold) !== Boolean(first);  // what is wrong is unfolded at first
   const trimWords = !title.tracks ? 'Only for .mkv videos' : first ? `${first} is set as default` : title.tracks.count ? 'Extra subtitles or sound tracks present' : 'Nothing to trim';
   const trimRow = el('div', { className: 'step fold' + (open && title.tracks ? ' un' : ''), ...(title.tracks && !only ? { role: 'button', tabIndex: 0, 'aria-expanded': String(open), key: unfold, onclick: () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, onkeydown: event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); event.currentTarget.click(); } } } : {}) },
     el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: `sub ${first ? 'am' : title.tracks && !title.tracks.count ? 'gn' : ''}` }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && !only && chevron());
   // 2. subtitle
-  const missing = part.filter(one => !one.chinese).length, findWords = busy ? 'Searching' : !missing ? 'Has Chinese' : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
-  const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ' or ', search('SubHD', title)));
+  const missing = part.filter(one => !one.chinese).length, all = !missing, findWords = busy ? 'Searching' : all ? `Traditional Chinese${part.every(one => one.english) ? ', English' : ''}` : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
   const sets = only ? [] : advertSets(part), stays = spared[id] = spared[id] || new Set(), nameOf = (set, n) => `${n} ${set.key}`, every = sets.flatMap(set => set.lines.map((_, n) => nameOf(set, n)));
-  const cleaning = sets.length > 0 && (wish.clean === undefined ? review : wish.clean), picked = every.filter(name => !stays.has(name)).length;
+  const cleaning = sets.length > 0 && !lot && !wish.find && (wish.clean === undefined ? review : wish.clean), picked = every.filter(name => !stays.has(name)).length;
   const toggle = (set, n, on) => {
     if (!cleaning) every.forEach(name => stays.add(name));
     if (on) stays.delete(nameOf(set, n)); else stays.add(nameOf(set, n));
     decide(every.some(name => !stays.has(name)));
   };
-  const decide = on => { if (!on) stays.clear(); set({ clean: on }); };
-  const tidy = sets.length > 0 && [tick('Clean up', 'Adverts or names inside', 'am', 'clean', false, event => { stays.clear(); set({ clean: event.target.checked }); }), el('div', { className: 'under' }, drawAdverts(sets, (set, n) => cleaning && !stays.has(nameOf(set, n)), toggle))];
+  const decide = on => { if (!on) stays.clear(); set({ clean: on, find: false }); };
+  const tidy = sets.length > 0 && [tick('Clean up', 'Adverts or names inside', 'am', 'clean', false, event => { stays.clear(); set({ clean: event.target.checked, find: false }); }), el('div', { className: 'under' }, drawAdverts(sets, (set, n) => cleaning && !stays.has(nameOf(set, n)), toggle, lot))];
+  // what can be done with the subtitle stands below it. One at a time: cleaning one that is about to be replaced makes no sense
+  const upload = !dropped && [el('div', { className: 'step' }, el('div', { className: 'grow' }, all ? 'Upload to replace' : 'Upload your own', el('div', { className: 'sub' }, lot ? (all ? 'Takes the place of the one you have' : 'Is checked before it is added') : ['Find one yourself on ', search('r3sub', title), ' or ', search('SubHD', title)]))),
+    el('div', { className: 'under' }, lot ? drawLot(id) : dropBox(`Drop ${title.film ? 'a subtitle' : 'subtitles'} here, or click to choose`, FILES, collect(title), !title.film))];
+  const subtitle = only !== 'trim' && [el('div', { className: 'step' }, el('div', { className: 'grow' }, all ? 'Subtitle found' : 'Find subtitle', el('div', { className: `sub ${busy || title.skipped && missing ? '' : missing ? 'am' : 'gn'}` }, findWords))),
+    el('div', { className: 'nest' }, tidy, tick(all ? 'Search again' : 'Search', `On r3sub and SubHD${all ? '. The one you have stays until you choose another' : ''}`, '', 'find', busy, event => set({ find: event.target.checked, clean: false, shift: 0 })), upload)];
   // 3. timing
   const count = (...names) => files.filter(one => names.includes(one.timing.state)).length, asks = count('off', 'breaks', 'speed', 'unsure', 'inside'), failed = count('failed'), fine = count('ok', 'fixed', 'left'), own = count('own'), rest = files.length - asks - failed - fine - own;
   const [timeWords, timeTone] = !files.length ? (missing ? ['Done with the search', ''] : ['The Chinese is inside the video', 'gn']) : count('now', 'waiting') ? ['Checking', '']
     : files.length === 1 ? [files[0].timing.state === 'off' ? `Out of sync, ${files[0].timing.words}` : files[0].timing.words || 'Not checked yet', asks || failed ? 'am' : rest ? '' : 'gn']
       : asks ? [`${fine ? `${fine} in sync, ` : ''}${asks} ${asks === 1 ? 'waits' : 'wait'} for your choice above`, 'am'] : failed ? [`${amount(failed, 'episode')} couldn't be checked`, 'am']
         : rest ? [fine || own ? `${rest} of ${files.length} not checked yet` : 'Not checked yet', ''] : [!own ? 'In sync' : fine ? `${fine} in sync, ${own} came with the video` : 'Came with the video', 'gn'];
-  const by = number => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => set({ shift: Math.max(-600, Math.min(600, Math.round((wish.shift + number) * 10) / 10)), fix: false, find: false }), { key: 'by' + number, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
+  const by = number => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => set({ shift: Math.max(-600, Math.min(600, Math.round((wish.shift + number) * 10) / 10)), fix: false, find: false }), { key: 'by' + number, disabled: Boolean(lot), 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
   const mover = files.length > 0 && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Or adjust it yourself'), by(-1), by(-0.1), el('span', { className: 'much', role: 'status' }, delayWords(wish.shift)), by(0.1), by(1));
   // and the button that does it
-  const trims = !plan && tracks.count > 0, find = wish.find && !busy, fix = wish.fix && files.length > 0, paths = some.map(one => one.path), clean = cleaning, any = trims || find || fix || clean || wish.shift;
+  const trims = !plan && tracks.count > 0, find = wish.find && !busy, fix = wish.fix && files.length > 0, paths = some.map(one => one.path), clean = cleaning, any = lot ? ready : trims || find || fix || clean || wish.shift;
   const begin = (at, words) => does(async tell => {
-    const long = trims || find || fix, name = clean ? 'Cleaning up' : 'Moving';
+    const long = trims || find || fix, name = lot ? 'Adding' : clean ? 'Cleaning up' : 'Moving';
     if (!long) tell(name);
-    const { works } = await call('api/begin', { title: id, paths, gone: trims ? tracks.gone : [], add: trims ? tracks.add : [], at, find, fix, clean, keep: clean ? Object.fromEntries(sets.flatMap(set => set.episodes.map(one => [one.path, set.lines.map((_, n) => n).filter(n => stays.has(nameOf(set, n)))]))) : {}, shift: wish.shift });
+    const files = lot ? lot.filter(one => one.ref).map(one => ({ id: one.ref, name: one.name })) : [], { works, swap } = await call('api/begin', { files, title: id, paths, gone: trims ? tracks.gone : [], add: trims ? tracks.add : [], at, find, fix, clean, keep: clean ? Object.fromEntries(sets.flatMap(set => set.episodes.map(one => [one.path, set.lines.map((_, n) => n).filter(n => stays.has(nameOf(set, n)))]))) : {}, shift: wish.shift });
+    const came = swap && !trims && await swapped(swap, missing > 0);
+    if (lot && lots[id] === lot) delete lots[id];
+    if (came) { asking.delete(id); delete ticks[id]; return came; }
     await ended(works, !long && !(clean && wish.shift) && (far => tell(`${name} ${far}`)));
     asking.delete(id); delete ticks[id]; delete wishes[id]; delete spared[id];
     return long ? words : { done: clean ? 'Cleaned up' : 'Moved', text: [clean && (every.length ? `${amount(picked, 'line')} taken out` : 'Saved as SRT'), wish.shift !== 0 && `Moved ${delayWords(wish.shift)}`].filter(Boolean).join('. ') };
   });
-  const told = [clean && every.length > 0 && `Removes ${picked < every.length ? `${picked} of ` : ''}${amount(every.length, 'line')}`, trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (files.every(one => one.timing.state === 'own') ? 'It is only measured. If it is off, you decide' : 'What is off is corrected right away'), find && !missing && 'The subtitle you have stays until you choose another'].filter(Boolean);
+  const told = [lot && (loading ? 'Wait until your file is uploaded' : !ready ? 'Choose another file' : all ? 'Checks your file and puts it in place of the old one' : 'Checks your file and adds it'), clean && every.length > 0 && `Removes ${picked < every.length ? `${picked} of ` : ''}${amount(every.length, 'line')}`, trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (files.every(one => one.timing.state === 'own') ? 'It is only measured. If it is off, you decide' : 'What is off is corrected right away'), find && 'Searches for a subtitle'].filter(Boolean);
   const last = outcome && (kept.wrong ? el('div', { className: 'grow sub am' }, large(kept.wrong)) : kept.done && !any && el('div', { className: 'grow sub gn' }, `\u2713 ${kept.done}. You can undo it in History`));
   const foot = asking.has(id) && trims ? el('div', { className: 'start' }, el('div', { className: 'grow sub' }, `${tracks.work} ${tracks.add.length ? 'in' : 'from'} ${tracks.videos > 1 ? 'each of ' : ''}${amount(tracks.videos, 'video')}. About ${title.tracks.minutes} min, can't be undone`),
     button('Back', () => { asking.delete(id); refresh(true); }, { key: 'askback' }), button('Start now', begin('', 'Started. You can follow it under Progress'), { key: 'asknow' }),
     el('span', { className: 'later' }, timePicker(title.trim_at, 'askat', at => call('api/settings', { trim_at: at })), button('Schedule', event => begin(title.trim_at, `Trimming is planned: ${dayOf(title.trim_at).toLowerCase()} at ${title.trim_at}`)(event), { className: 'main', key: 'asklater' })))
-    : el('div', { className: 'start' }, last || el('div', { className: 'grow sub' }, any ? told.join('. ') : plan ? '' : 'Nothing picked'), button(only === 'find' ? 'Search' : 'Start', trims ? () => { asking.add(id); refresh(true); } : begin('', 'Started. You can follow it under Progress'), { className: 'main', key: 'start' + id, disabled: !any }));
+    : el('div', { className: 'start' }, last || el('div', { className: 'grow sub' }, any || lot ? told.join('. ') : plan ? '' : 'Nothing picked'), button(only === 'find' ? 'Search' : 'Start', trims ? () => { asking.add(id); refresh(true); } : begin('', 'Started. You can follow it under Progress'), { className: 'main', key: 'start' + id, disabled: !any }));
   if (review) {
-    foot.insertBefore(button('Leave as is', does(async () => { await call('api/clean/leave', { title: id, paths }); delete wishes[id]; delete spared[id]; return { done: 'Left as it is', text: "The app won't ask about it again" }; }), { key: 'keepads' + id }), foot.lastChild);
-    return [el('div', { className: 'card steps3' }, tick('Find subtitle', findWords, missing ? 'am' : 'gn', 'find', busy, event => set({ find: event.target.checked })), byHand, tidy), foot];
+    if (cleaning) foot.insertBefore(button('Leave as is', does(async () => { await call('api/clean/leave', { title: id, paths }); delete wishes[id]; delete spared[id]; return { done: 'Left as it is', text: "The app won't ask about it again" }; }), { key: 'keepads' + id }), foot.lastChild);
+    return [el('div', { className: 'card steps3' }, subtitle), foot];
   }
   if (only === 'trim') return [el('div', { className: 'card steps3' }, trimRow, title.tracks && tracks.list), foot];
-  if (only) return [el('div', { className: 'card steps3' }, el('div', { className: 'step' }, el('div', { className: 'grow' }, 'Find subtitle', el('div', { className: 'sub am' }, findWords))), byHand), foot];
+  if (only) return [el('div', { className: 'card steps3' }, subtitle), foot];
   return [el('div', { className: 'card steps3' }, trimRow, open && title.tracks && tracks.list,
-    tick('Find subtitle', findWords, busy || title.skipped && missing ? '' : missing ? 'am' : 'gn', 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand, tidy,
+    subtitle,
     tick('Fix timing automatically', timeWords, timeTone, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
 }
 

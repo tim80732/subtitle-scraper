@@ -141,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             return app.drop_result(int(query["id"]))
         if path == "/api/library":
             return app.library_of(query.get("q", "")[:100])
+        if path == "/api/swap":
+            return app.swapped(int(query["id"]))
         if path == "/api/works":
             return app.ended([int(ident) for ident in query.get("ids", "").split(",") if ident])
         if path == "/api/titles":
@@ -179,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Wrong(403, "Only this app's own page can do that")
         if path == "/api/drop":
             return {"drop": app.drop(self.query["name"][:200], self.body(BIGGEST))}
+        if path == "/api/stage":
+            return app.stage(int(self.query["title"]), self.query["name"][:200], self.body(BIGGEST))
         if path == "/api/upload":
             title = int(self.query["title"])
             app.upload(title, self.query["name"][:200], self.body(BIGGEST))
@@ -244,8 +248,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/begin":
             works = app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
                       str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0), bool(given.get("clean")),
-                      {str(path): [int(n) for n in some] for path, some in (given.get("keep") or {}).items()})
-            return {"works": works}
+                      {str(path): [int(n) for n in some] for path, some in (given.get("keep") or {}).items()},
+                              [(str(one["id"]), str(one["name"])[:200]) for one in given.get("files") or []])
+            return {"swap": works} if given.get("files") else {"works": works}
+        elif path == "/api/unstage":
+            app.unstage(str(given["id"]))
         elif path == "/api/agent":
             try:
                 app.use_helper(str(given["name"]), str(given["address"]), str(given.get("key", "")), str(given["prompt"]))

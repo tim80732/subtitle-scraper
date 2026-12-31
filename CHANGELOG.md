@@ -22,6 +22,8 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Chinese that came with the video** is never moved by itself. Check all timing leaves it out.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
 - **Adverts in a subtitle count as an issue**: yellow, first in the list, and under Needs review with the exact lines. A step of its own takes them out, all of them or only those you tick. Check all timing is on the Settings page now, and asks first.
+- **Subtitle found** says which languages there are, and what can be done with the subtitle stands below it: clean it up, search again, or upload one to replace it.
+  A file that you drop there waits for Start. If it fits it takes the place of the old one right away, which can be undone in History. If it doesn't, the old one stays.
 - **Every button shows that it works**: it turns until its job is really done, and can't be pressed twice. The list and Progress say it too, and then the page says what was done, or what went wrong.
 - Taking adverts out no longer makes the app forget that the timing was checked.
 - The words below the three steps are green if all is well and yellow if something isn't.

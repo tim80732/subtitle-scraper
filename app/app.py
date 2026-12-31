@@ -1,6 +1,7 @@
 """Behind the web page: what the library has, what is missing, what was found for it, and what the user chose."""
 import base64
 import collections
+import contextlib
 import hashlib
 import json
 import os
@@ -230,6 +231,7 @@ def amount(number, word):
     return f"{number} {word}{'' if number == 1 else 's'}"
 
 
+STAGED = re.compile(r"up-[0-9a-f]{12}")  # the folder of a file that the user handed in
 # Small jobs that are done in a moment, but not at once: what they are called under Progress, and what happens
 WORKS = {"clean": ("Clean up", "Taking out adverts and names"), "retime": ("Timing", "Moving the subtitle"), "remove": ("Undo", "Putting the old subtitle back"), "first": ("Sound", "Setting the default sound")}
 
@@ -290,6 +292,7 @@ class App:
                 self.store.set("given", True)
         self.book = self.store.setting("book") or self.store.set("book", uuid.uuid4().hex)
         self.servers, self.awaited, self.answers, self.adding = {}, set(), {}, {}
+        self.swaps = {}  # subtitles that the user handed in to be used right away: {number: {commands, look, why, over}}
         self.works = {}  # what the user started and waits for: {command: {kind, path, server, at, state, text}}
         self.failed, self.ticks, self.sizes, self.handing = set(), 0, {}, threading.Lock()
         self.working, self.halt, self.jellyfin_state = "", False, "checking"
@@ -422,7 +425,7 @@ class App:
     def send(self, server, kind, path="", **more):
         with self.store.together():
             ident = self.store.write("INSERT INTO commands(server, body) VALUES(?, ?)", server, json.dumps({"kind": kind, "path": path, **more}))
-            if kind in WORKS:
+            if kind in WORKS or kind == "add":
                 for old in [old for old, one in self.works.items() if one["state"] != "run" and time.time() - one["at"] > 600]:
                     del self.works[old]
                 self.works[ident] = {"kind": kind, "path": path, "server": server, "at": time.time(), "state": "run", "text": ""}
@@ -439,7 +442,7 @@ class App:
         with self.store.together():
             found, now = {}, time.time()
             for one in self.works.values():
-                if one["state"] != "run":
+                if one["state"] != "run" or one["kind"] not in WORKS:
                     continue
                 state = self.servers.get(one["server"], {}).get("state", {"now": [], "waiting": 1})
                 if now - one["at"] > 300 and self.connected(one["server"]) and not state["now"] and not state["waiting"] and not self.store.one("SELECT 1 FROM commands WHERE server = ?", one["server"]):
@@ -831,6 +834,8 @@ class App:
             self.store.write("UPDATE tasks SET after = ? WHERE id = ?", later, ident)
         else:
             self.store.write("DELETE FROM tasks WHERE id = ?", ident)
+        if found and kind == "upload" and not later and "swap" in json.loads(ref):  # unless it is noted already
+            self.swap_over(title, json.loads(ref), note or "It didn't work")
         if found:
             if kind == "online" and self.options()["r3sub"]:  # whatever came out, it isn't searched for by itself again
                 self.store.write("UPDATE titles SET searched = 1 WHERE id = ?", title)
@@ -1417,14 +1422,110 @@ class App:
         """A file that the user downloaded and dropped on the page."""
         given = json.loads(ref)
         self.store.write("INSERT OR IGNORE INTO given VALUES(?, ?, ?, ?)", title.id, given["folder"], given["name"], time.time())
-        files = self.unpacked(given["folder"])
+        files, meant = self.unpacked(given["folder"]), given.get("paths")
         self.mark(title.id, "search", "Not needed")
         self.mark(title.id, "download", "Your file")
-        each = self.judge_each(title, self.wanted(title.id), given["folder"], files, False) if files else []
+        each = self.judge_each(title, [v for v in self.wanted(title.id) if meant is None or v.path in meant], given["folder"], files, False) if files else []
         self.candidate(title, "upload", given["folder"], {"heading": given["name"], "title": "", "address": "", "sure": False}, each)
-        if self.failed and not each:
-            return "The video couldn't be read, so your file couldn't be compared"
-        return "Your file doesn't fit this version" if each else "Your file has no Traditional Chinese for this title"
+        note = "The video couldn't be read, so your file couldn't be compared" if self.failed and not each else "Your file doesn't fit this version" if each else "Your file has no Traditional Chinese for this title"
+        return note if meant is None else self.put_in(title, given, note)
+
+    def stage(self, title, name, raw):
+        """Keep a file until the user presses Start. Raises Unusable at once if there is no subtitle in it."""
+        if not self.title(title):
+            raise Unusable("that title isn't there any more")
+        folder = "up-" + uuid.uuid4().hex[:12]
+        try:
+            unpack(raw, os.path.join(self.downloads, folder), name)
+        except Unusable:
+            shutil.rmtree(os.path.join(self.downloads, folder), ignore_errors=True)
+            raise
+        return {"id": folder, "name": name, "size": len(raw)}
+
+    def unstage(self, folder):
+        if STAGED.fullmatch(folder) and folder not in self.needed():
+            shutil.rmtree(os.path.join(self.downloads, folder), ignore_errors=True)
+
+    def swap(self, ident, files, paths=()):
+        """Check these files, [(folder, name)], and use what fits right away, also where there is Chinese already. Returns a number for swapped()."""
+        title = self.title(ident)
+        videos = {path: zh for path, zh in self.store.read("SELECT path, zh FROM videos WHERE title = ? AND stamp != ''", ident) if not paths or path in paths}
+        refs = []
+        for folder, name in files:
+            if not STAGED.fullmatch(folder) or not os.path.isfile(os.path.join(self.downloads, folder, "files.json")):
+                raise Unusable("your file isn't here any more, so choose it again")
+            inside = {episode_of(f["name"], title.season) for f in self.unpacked(folder) or []} if title.season >= 0 else {None}
+            meant = [path for path in videos if None in inside or episode_of(path.rsplit("/", 1)[-1]) in inside]
+            if not meant:
+                raise Unusable(f"{name} is for other episodes")
+            refs.append({"folder": folder, "name": name, "paths": sorted(meant)})
+        with self.store.together():
+            number = max(self.swaps, default=0) + 1
+            for old in [old for old in self.swaps if old < number - 50]:
+                del self.swaps[old]
+            self.swaps[number] = {"title": ident, "server": title.server, "commands": [], "look": set(), "why": [], "over": set()}
+            have = {path for ref in refs for path in ref["paths"] if videos[path]}
+            if have:  # these are wanted once more now, together with what the user asked for before
+                before = set(json.loads(title.picked)) or {path for path, zh in videos.items() if zh} if title.redo else set()
+                self.store.write("UPDATE titles SET redo = 1, picked = ? WHERE id = ?", json.dumps(sorted(before | have)), ident)
+            self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", ident)
+            for ref in refs:
+                self.add_task(ident, "upload", json.dumps({**ref, "swap": number}))
+        return number
+
+    def put_in(self, title, given, note):
+        """Use what fits of a file that the user wants to have. What isn't clear is left for them to look at, and what is there stays if nothing fits."""
+        rows = [(ident, json.loads(results)) for ident, results in self.store.read("SELECT id, results FROM candidates WHERE title = ? AND folder = ? ORDER BY id", title.id, given["folder"])]
+        chosen, look, why = collections.defaultdict(set), set(), ""
+        for path in given["paths"]:
+            for ident, results in rows:
+                result = results.get(path)
+                if not result or not (self.usable(result) or result.get("mostly")):
+                    continue
+                look.add(path)
+                if not self.sure(result) or self.edged(result):
+                    continue
+                verdict = {"ok": True}
+                if self.judge_is() == "ai":
+                    self.mark(title.id, "ai")
+                    with contextlib.suppress(NoAnswer):  # the timing fits, and the user chose it
+                        verdict = self.inspect(title, ident, path)
+                if verdict["ok"]:
+                    chosen[ident].add(path)
+                    look.discard(path)
+                    break
+                why = f"The LLM isn't convinced: {verdict['why']}"
+        with self.store.together():
+            before = set(self.works)
+            for ident, paths in chosen.items():
+                self.use(ident, paths)
+            self.swap_over(title.id, given, "" if chosen else why or note, look, [command for command, one in self.works.items() if command not in before and one["kind"] == "add"])
+        return "" if chosen and not look else why or note
+
+    def swap_over(self, title, given, why, look=(), commands=()):
+        """One file of a swap is through. look: the videos for which the user has to decide."""
+        with self.store.together():
+            one = self.swaps.get(given["swap"], {"over": set(), "commands": [], "why": [], "look": set()})
+            if given["folder"] in one["over"]:
+                return
+            one["over"].add(given["folder"])
+            one["commands"] += commands
+            one["look"] |= set(look)
+            one["why"] += [why] if why else []
+            have = {path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND zh != ''", title)}
+            left = set(json.loads(self.title(title).picked)) - set(given["paths"]) | set(look) & have
+            self.store.write("UPDATE titles SET redo = ?, picked = ? WHERE id = ?", int(bool(left)), json.dumps(sorted(left)), title)
+
+    def swapped(self, number):
+        """What became of swap(). state: run, done, look (the user has to decide) or failed."""
+        one = self.swaps.get(number)
+        if not one:
+            return {"state": "failed", "text": "The app was restarted meanwhile"}
+        told = self.ended(one["commands"])
+        if told["left"] or self.store.one("SELECT 1 FROM tasks WHERE kind = 'upload' AND json_extract(ref, '$.swap') = ?", number):
+            return {"state": "run", "paused": one["server"] in self.store.setting("paused", [])}
+        good = len(one["commands"]) - len(told["failed"])
+        return {"state": "done" if good else "look" if one["look"] else "failed", "count": good, "look": len(one["look"]), "text": next(iter(told["failed"] + one["why"]), "It was stopped")}
 
     def check_own(self, title, _):
         """The Chinese file next to the video has a problem. See if another timing solves it."""
@@ -2602,25 +2703,28 @@ class App:
         if not title:
             raise Unusable("that title isn't there any more")
         (_, told), adverts = self.checked(ident), self.adverts(ident)
-        rows = {path: (zh, stamp) for path, zh, stamp in self.store.read("SELECT path, zh, stamp FROM videos WHERE title = ?", ident)}
+        rows = {path: (zh, stamp, en) for path, zh, stamp, en in self.store.read("SELECT path, zh, stamp, en FROM videos WHERE title = ?", ident)}
         some = {path for path in paths if path in rows}
         tracks = next(iter(self.trimming({ident}, only=ident, paths=some)["found"]), None)
         return {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb,
                 "skipped": title.state == "skipped", "redo": bool(title.redo),
                 "busy": bool(self.working and self.working["id"] == ident) or bool(self.store.one("SELECT 1 FROM tasks WHERE title = ? AND after <= ?", ident, time.time() + SETTLE)),
-                "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"), "adverts": adverts.get(path, 0), "advert_lines": self.advert_lines(path) if path in adverts else [],
+                "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"), "english": rows[path][2] != "", "adverts": adverts.get(path, 0), "advert_lines": self.advert_lines(path) if path in adverts else [],
                               "timing": told(path)} for path, why in self.troubles(ident)[ident].items()],
                 "tracks": tracks, "trim_at": self.options()["trim_at"], "origins": bool(self.origins())}
 
-    def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0, clean=False, keep=None):
+    def begin(self, ident, paths=(), gone=(), extra=(), at="", find=False, fix=False, shift=0, clean=False, keep=None, files=()):
         """Do what the user ticked for a title or some of its episodes. shift: show the Chinese this many seconds later instead of having it checked. What can be refused comes first, so that it is all or nothing.
 
+        files: [(folder, name)] from stage(). Then it returns the number of the swap.
         Returns the commands of what is done in a moment. The rest is seen under Progress."""
         title = self.title(ident)
         if not title:
             raise Unusable("that title isn't there any more")
-        files = [path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND zh = 'file' AND stamp != ''", ident) if not paths or path in paths]
-        if not (gone or extra or find or fix or shift or clean):
+        given, files = files, [path for path, in self.store.read("SELECT path FROM videos WHERE title = ? AND zh = 'file' AND stamp != ''", ident) if not paths or path in paths]
+        if given and (find or fix or shift or clean):
+            raise Unusable("choose either your own file or something else")
+        if not (gone or extra or find or fix or shift or clean or given):
             raise Unusable("nothing was picked")
         if shift and (fix or find):
             raise Unusable("choose either a delay, or let the app do it")
@@ -2631,6 +2735,8 @@ class App:
         change, works = shift and self.delay(shift), []
         if gone or extra:
             self.plan_trim(ident, gone, at, extra, paths)
+        if given:
+            return self.swap(ident, given, paths)
         if clean:  # before the file is moved or checked
             works += self.clean(ident, paths, keep)
         for path in files if shift else ():

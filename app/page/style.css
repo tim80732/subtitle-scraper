@@ -397,6 +397,7 @@ select.clock { min-height: 32px; padding: 3px 8px; font-size: 14px; color: var(-
   .inlist h2 { display: none; }
   .inlist .headline { align-items: center; margin: 8px 6px 12px; }
   .inlist .card { padding-left: 14px; padding-right: 14px; }
+  .nest { padding-left: 12px; margin-left: 0; }
 }
 .none { padding: 16px 18px; }
 .anyfile, .loose { margin-top: 14px; }
@@ -449,6 +450,17 @@ label.step, .fold[role=button] { cursor: pointer; }
 .inner { padding-bottom: 15px; }
 .under { padding-bottom: 14px; }
 .under p { margin-top: 9px; }
+/* what belongs to a step stands below it, a little to the right */
+.nest { margin: 0 0 14px 2px; padding-left: 18px; border-left: 2px solid var(--line); }
+.nest > .step:first-child { padding-top: 4px; }
+.nest > :last-child { padding-bottom: 4px; }
+.nest + .step { border-top: 1px solid var(--line); }
+.steps3 > .nest:last-child { margin-bottom: 16px; }
+.filed { background: var(--soft); border-radius: 10px; padding: 10px 14px; min-height: 0; }
+.filed + .filed { margin-top: 8px; }
+.filed .grow { min-width: 0; overflow-wrap: anywhere; }
+.filed .spin { color: var(--accent); width: 18px; height: 18px; }
+.filed button { background: var(--card); }
 .byhand { display: flex; align-items: center; gap: 8px; padding: 0 0 14px; color: var(--dim); font-size: 14px; }
 .byhand .grow { flex: 1; }
 .much { min-width: 104px; text-align: center; font-size: 15px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -461,13 +473,13 @@ label.step, .fold[role=button] { cursor: pointer; }
 .slab .gn, .sub.gn { color: var(--ok); }
 .nudge { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .more3 { margin: 0 0 14px; }
-.adverts { font-size: 14px; overflow-wrap: anywhere; }
-.adverts + .adverts { margin-top: 16px; }
-.adverts label { display: flex; align-items: center; gap: 14px; min-height: 40px; padding: 5px 0; border-top: 1px solid var(--line); cursor: pointer; }
-.adverts label span { flex: 1; min-width: 0; }
-.adverts time { flex: 0 0 52px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.adverts .track.top { padding: 0 0 7px; }
-.under > .adverts:last-child { margin-bottom: -6px; }
+.strays { font-size: 14px; overflow-wrap: anywhere; }
+.strays + .strays { margin-top: 16px; }
+.strays label { display: flex; align-items: center; gap: 14px; min-height: 40px; padding: 5px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.strays label span { flex: 1; min-width: 0; }
+.strays time { flex: 0 0 52px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.strays .track.top { padding: 0 0 7px; }
+.under > .strays:last-child { margin-bottom: -6px; }
 .start { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .start .grow { flex: 1; font-size: 14px; }
 .start > .main { min-width: 100px; }
