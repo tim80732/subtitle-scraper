@@ -113,6 +113,20 @@ def agree(pieces, lead):
     return True
 
 
+def begin_together(theirs, ours, shifts):
+    """How many of our lines start with one of theirs, for each of these shifts."""
+    times = ours + shifts[:, None]
+    after = numpy.clip(numpy.searchsorted(theirs, times), 1, len(theirs) - 1)
+    return numpy.clip(1 - numpy.minimum(abs(theirs[after] - times), abs(theirs[after - 1] - times)) / 0.2, 0, 1).sum(1)
+
+
+def confirmed(inside, lines, change):
+    """Whether the subtitle inside the video goes better with these breaks than without any. A few lines in a noisy part can seem to be anywhere by the voices alone."""
+    theirs, starts, shifts, moved = after_pause(inside["lines"]), after_pause(lines), numpy.arange(-3, 3.01, 0.05), Change(change)
+    parted = begin_together(theirs, numpy.array([moved(at) for at in starts]), shifts).max()
+    return parted >= max(begin_together(theirs, starts + shift, shifts).max() for shift in (change["shift"], *(shift for _, shift in change["jumps"]))) + 1
+
+
 def same_breaks(inside, lines):
     """Whether a subtitle has its breaks for adverts where the one inside the video has them. inside: what reference.reference() returned.
 
@@ -125,9 +139,7 @@ def same_breaks(inside, lines):
         return False
     shifts = numpy.arange(-12, 12.01, 0.05)
     for start in [*range(0, len(ours) - GROUP, GROUP), len(ours) - GROUP]:
-        times = ours[start:start + GROUP] + shifts[:, None]
-        after = numpy.clip(numpy.searchsorted(theirs, times), 1, len(theirs) - 1)
-        near = numpy.clip(1 - numpy.minimum(abs(theirs[after] - times), abs(theirs[after - 1] - times)) / 0.2, 0, 1).sum(1)
+        near = begin_together(theirs, ours[start:start + GROUP], shifts)
         if near.max() - near[abs(shifts) <= 0.3].max() >= 0.15 * GROUP and abs(shifts[near.argmax()]) > 0.35:
             return False
     return True
@@ -164,7 +176,7 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
             return simple(rough + lead)
     sound = from_sound(path, run_all or run)
     found = whole(sound, lines)
-    if found["state"] == "breaks" and told_same:  # a few lines in a noisy part can seem to be anywhere, but the subtitle inside knows better
+    if found["state"] == "breaks" and told_same and not confirmed(inside, lines, found["change"]):
         lead = told(around(unpack(sound["voice"]), firsts(lines)))
         found = {"state": "unsure"} if lead is None else simple(lead)
     return found
