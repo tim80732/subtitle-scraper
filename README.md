@@ -23,6 +23,81 @@ Text subtitles are always saved as SRT, because many players can't draw ASS. Adv
 
 A subtitle that gets replaced is first copied to `backups` in the config folder and stays there for 30 days, so that you can undo it. What the app downloaded itself is deleted a day after it was needed.
 
+## How it works
+
+Blue is what the app does by itself, yellow waits for you.
+
+**From a new video to its subtitle**
+
+```mermaid
+flowchart TD
+  new(["A new film or episode arrives"]) --> english["Save the English subtitle<br/>inside it as a file<br/>next to the video"]
+  english --> has{{"Is there a Traditional Chinese<br/>subtitle inside as well?"}}
+  has -->|"yes"| copy["Save it next to the video,<br/>exactly as it is"]
+  copy --> ready(["Done"])
+
+  has -->|"no"| search["Search r3sub and SubHD"]
+  search -->|"nothing there"| later["Try again after<br/>1, 3, 7 and 14 days,<br/>then once a month"]
+  search -->|"only people may<br/>download it"| link["You get a link,<br/>and drop the file on the page"]
+  search -->|"found"| fits{{"Is it for this video?<br/>Compare its times with the<br/>English subtitle inside,<br/>or with the voices"}}
+  link --> fits
+
+  fits -->|"no"| next["Try the next one"]
+  fits -->|"yes"| words{{"Does it say the same?<br/>An LLM compares some lines"}}
+  words -->|"no"| next
+  fits -->|"not sure"| decide["You look at the lines<br/>and decide"]
+  words -->|"not sure"| decide
+
+  words -->|"yes"| timing["Check the timing<br/>(second diagram)"]
+  decide -->|"use it"| timing
+  timing --> save["Save it next to the video,<br/>tell Plex and Jellyfin"]
+  save --> added(["Done"])
+
+  classDef app fill:#1f4468,stroke:#6ea1f7,color:#ffffff
+  classDef ask fill:#4a4f57,stroke:#a0a4ab,color:#ffffff
+  classDef you fill:#7a5510,stroke:#f2c470,color:#ffffff
+  classDef done fill:#1d5a3a,stroke:#8adba9,color:#ffffff
+  class english,copy,search,later,next,timing,save app
+  class has,fits,words ask
+  class link,decide you
+  class new,ready,added done
+```
+
+**How the timing of a download is checked**
+
+```mermaid
+flowchart TD
+  start(["A downloaded subtitle"]) --> breaks{{"Are the breaks for adverts<br/>where the video has them?<br/>Compare with the English<br/>subtitle inside"}}
+  breaks -->|"no"| parts["You see how far off<br/>each part is. One press<br/>moves all of them"]
+  breaks -->|"yes"| rate{{"Is it made for the<br/>same frame rate?"}}
+  rate -->|"no"| stretch["Stretch all times<br/>to the video"]
+  rate -->|"yes"| voice{{"How long before the voice<br/>do lines appear?<br/>Listen to a few short pieces"}}
+  stretch --> voice
+
+  voice -->|"0 to 0.25 s,<br/>as on a Blu-ray"| good["It is right.<br/>Leave the times alone"]
+  voice -->|"earlier or later"| move["Move all lines by<br/>the same amount"]
+  voice -->|"can't tell"| self["You can move it yourself,<br/>or leave it as it is"]
+
+  good --> saved(["Saved. Every change<br/>can be undone"])
+  move --> saved
+  self --> saved
+  parts --> saved
+
+  classDef app fill:#1f4468,stroke:#6ea1f7,color:#ffffff
+  classDef ask fill:#4a4f57,stroke:#a0a4ab,color:#ffffff
+  classDef you fill:#7a5510,stroke:#f2c470,color:#ffffff
+  classDef done fill:#1d5a3a,stroke:#8adba9,color:#ffffff
+  class stretch,good,move app
+  class breaks,rate,voice ask
+  class parts,self you
+  class start,saved done
+```
+
+- A subtitle that came inside the video is never checked or moved by itself.
+- Without an LLM, or if you want that, you choose between the downloads that fit.
+- The English subtitle inside shows the breaks and the frame rate, but it often appears half a second early itself. That is why the exact timing is measured with the voices.
+- If a video has no subtitle inside at all, the voices are used for everything.
+
 ## Library
 
 Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. A title with "Adverts inside" has them in its subtitle, and **Clean up** takes them out; search for "adverts" to list all of those.
