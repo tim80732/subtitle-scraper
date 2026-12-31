@@ -19,7 +19,7 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 
 A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
 
-Text subtitles are always saved as SRT, because many players can't draw ASS. Adverts and marks of whoever made a file are left out.
+Text subtitles are always saved as SRT, because many players can't draw ASS. Adverts, and the name of whoever made a file if it is shown in the first half, are left out.
 
 A subtitle that gets replaced is first copied to `backups` in the config folder and stays there for 30 days, so that you can undo it. What the app downloaded itself is deleted a day after it was needed.
 
@@ -100,13 +100,13 @@ flowchart TD
 
 ## Library
 
-Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. A title with "Adverts inside" has them in its subtitle, and **Clean up** takes them out; search for "adverts" to list all of those.
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. Titles with an issue come first. If a subtitle has adverts or the name of whoever made it inside, there is a fourth step, **Clean up**, that shows the lines and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
 
 ### To do
 
 | Group | What it has |
 |---|---|
-| Subtitle found | The app isn't sure and lets you decide, also about timing that isn't off by the same everywhere, or you have to say which of several Traditional tracks is Taiwanese |
+| Needs review | The app isn't sure and lets you decide: a subtitle that was found, adverts inside one that you have, with the exact lines, timing that isn't off by the same everywhere, or you have to say which of several Traditional tracks is Taiwanese |
 | Manual download | Links that only a person may open, best first, and episodes to download again because another release of the season has Chinese inside. Drop the files there as they are |
 | Wrong sound | Players start with a dub. Fix all only makes the original sound the default and removes nothing |
 | Not searched | What was never searched for, if you switched that off in Settings, and built-in subtitles that aren't saved yet |
@@ -129,10 +129,10 @@ Works for every title. If it has Chinese already, that stays until you choose an
 
 ### Fix timing automatically
 
-On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in that range is right, and **the app never touches it**. One that is clearly outside is moved as a whole, to 0.15 s before the voices. That goes for every download when it is added, and for what is there already if you tick this or press **Check all timing**. Every correction can be undone in History.
+On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in that range is right, and **the app never touches it**. One that is clearly outside is moved as a whole, to 0.15 s before the voices. That goes for every download when it is added, and for what is there already if you tick this or press **Check all timing** on the Settings page, which takes hours. Every correction can be undone in History.
 
 - **How:** the app listens to ten pieces of two minutes and only looks at lines that come after a silence, because nothing else tells when a line should start. Averaged over many lines, the voices begin at one clear moment, while music and noise cancel out. That is exact to about 0.05 s and mostly takes less than a minute, for a large 4K film a few. Whether an episode has other ad breaks shows the subtitle inside the video, without any listening. That one isn't used for the exact timing, because it is often half a second early itself.
-- **What isn't off by the same everywhere** waits for you in To do, under Subtitle found. If the pieces don't agree, or an episode has nothing inside to compare with, the app listens to all of it first.
+- **What isn't off by the same everywhere** waits for you in To do, under Needs review. If the pieces don't agree, or an episode has nothing inside to compare with, the app listens to all of it first.
   - **Different ad breaks:** every part with how far off it is. Change the amounts if you like, and press Adjust.
   - **Another speed:** a drift that isn't one of the usual frame rates. Those (25, 24 and 23.976 fps) are corrected by themselves.
   - **Timing unclear:** too few lines, or voices that can't be told apart from the rest. Nothing is changed, and you can move it yourself. A new download is only moved then if it is more than 0.6 s away from the subtitle inside the video.

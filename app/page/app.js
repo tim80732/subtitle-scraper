@@ -275,7 +275,7 @@ function sorted(data) {
   found.unsaved = data.library.reduce((sum, library) => sum + library.unsaved, 0);
   const ids = (...lists) => [...new Set(lists.flat().map(title => (typeof title === 'object' ? title.id : Number(title))))];
   const decided = title => !((title.doubts || []).length && title.doubts.length >= title.count);  // one that only waits for a decision doesn't need another subtitle
-  found.groups = { extra: data.extras || [], found: ids(data.timings.map(one => one.title).filter(id => !moving.has(id)), found.choose, found.unsure, found.refused, data.labels.map(one => one.title)), get: ids([...found.replace, ...found.get].filter(decided)), sound: ids(Object.keys(data.sounds)),
+  found.groups = { extra: data.extras || [], found: ids([...data.timings, ...data.adverts].map(one => one.title).filter(id => !moving.has(id)), found.choose, found.unsure, found.refused, data.labels.map(one => one.title)), get: ids([...found.replace, ...found.get].filter(decided)), sound: ids(Object.keys(data.sounds)),
     new: ids(found.unsearched, Object.keys(data.unsaved)), errors: ids(data.trims.filter(one => one.state === 'stuck').map(one => one.title), data.unread.map(one => one.title), data.wrongs.map(one => one.title)) };
   found.action = Object.entries(found.groups).reduce((sum, [key, list]) => sum + (key === 'extra' ? 0 : list.length), 0);  // extra tracks do no harm
   return found;
@@ -566,7 +566,7 @@ function drawTitle(title) {
     parts.push(el('p', { className: 'buttons' }, title.reading ? "The LLM still has to look at a Chinese track in here." : 'Chinese is in place here.'),
       el('div', { className: 'buttons' }, !title.busy && go('Find subtitle', 'api/find', { title: title.id }, 'Searching. The subtitle you have stays until you choose another'),
         title.marks > 0 && go('Clean up', 'api/clean', { title: title.id }, 'Cleaning up. You can undo it in History')),
-      title.marks > 0 && sub('It has adverts or marks of whoever made it in it. Clean up takes only those out'),
+      title.marks > 0 && sub('It has adverts or the name of whoever made it inside. Clean up takes only those out'),
       drawUpload(title));
     return parts;
   }
@@ -788,7 +788,7 @@ function checkJob(now) {
 // --- the library ------------------------------------------------------------------------------
 // A list of titles on the left, and on the right what can be done with the one that was picked. In a narrow window one after the other.
 const TABS = [['all', 'All'], ['todo', 'To do'], ['lost', 'Not found'], ['skipped', 'Skipped']];
-const GROUPS = [['found', 'Subtitle found'], ['get', 'Manual download'], ['sound', 'Wrong sound'], ['new', 'Not searched'], ['extra', 'Extra tracks'], ['errors', 'Errors']];
+const GROUPS = [['found', 'Needs review'], ['get', 'Manual download'], ['sound', 'Wrong sound'], ['new', 'Not searched'], ['extra', 'Extra tracks'], ['errors', 'Errors']];
 const shelfLink = (tab, id) => `#/library/${tab}${id ? `/${id}` : ''}`;
 const isGroup = tab => GROUPS.some(([key]) => key === tab);
 const chosen = {}, wishes = {}, ticks = {}, asking = new Set();  // by title: the picked episodes, the ticks, and the changed tracks
@@ -816,8 +816,9 @@ function shelfList(tab, data, found, titles) {
   const about = title => {
     const timing = tab === 'found' ? data.timings.filter(one => one.title === title.id) : [];
     if (timing.length) return timing.length > 1 ? `Timing of ${amount(timing.length, 'episode')}` : timingName(timing[0]) + (timing[0].name && ` in ${timing[0].name}`);
+    if (tab === 'found' && data.adverts.some(one => one.title === title.id)) return 'Adverts or names inside';
     const entry = entries.get(title.id), whole = title.film ? title.version : amount(title.total, 'episode');
-    if (tab === 'all') return title.skipped && title.bad ? 'Skipped' : !title.bad ? (title.marks ? 'Adverts inside' : 'Clean') : title.film || title.bad === title.total && title.why ? title.why : `${amount(title.bad, 'episode')} to look at`;
+    if (tab === 'all') return title.skipped && title.bad ? 'Skipped' : !title.bad ? 'Clean' : title.film || title.bad === title.total && title.why ? title.why : `${amount(title.bad, 'episode')} to look at`;
     if (tab === 'found') return found.refused.includes(entry) ? 'Nothing fits' : !entry || !(entry.doubts || entry.why) ? 'Which Chinese is this?' : entry.film ? large(((entry.doubts || [])[0] || entry).why || entry.why) : (entry.doubts || []).length ? amount(entry.doubts.length, 'episode') : entry.why;
     if (tab === 'get') return entry && !entry.film ? amount(entry.count, 'episode') : entry ? amount((entry.offers || []).length + (entry.hd.links || []).length + (entry.hd.more || []).length, 'link') : whole;
     if (tab === 'sound') return title.film ? title.sound : `${title.sound} in ${amount(title.sounds, 'episode')}`;
@@ -830,8 +831,9 @@ function shelfList(tab, data, found, titles) {
     if (tab === 'lost') return entry.again > 0 ? `Next try ${when(entry.again)}` : place(entry) || whole;
     return whole;
   };
-  const list = (tab === 'all' ? titles : titles.filter(title => lists[tab].includes(title.id))).map(title => ({ id: title.id, name: title.name, about: about(title) }));
-  if (tab === 'errors' && lists.errors.includes(0)) list.push({ id: 0, name: 'Library', about: 'Went wrong' });
+  const asks = title => title.bad > 0 && !title.skipped;  // what has an issue comes first
+  const list = (tab === 'all' ? [...titles.filter(asks), ...titles.filter(title => !asks(title))] : titles.filter(title => lists[tab].includes(title.id))).map(title => ({ id: title.id, name: title.name, about: about(title), warn: tab === 'all' ? asks(title) : ['found', 'sound', 'errors'].includes(tab) }));
+  if (tab === 'errors' && lists.errors.includes(0)) list.push({ id: 0, name: 'Library', about: 'Went wrong', warn: true });
   return list;
 }
 
@@ -848,15 +850,13 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
   el('div', { className: list.length > 1 ? 'titlebox many' : 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
     for (const other of event.currentTarget.parentNode.children) other.removeAttribute('aria-current');
     event.currentTarget.setAttribute('aria-current', 'true');
-  } }, el('div', {}, one.name, sub(one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
+  } }, el('div', {}, one.name, el('div', { className: one.warn ? 'sub am' : 'sub' }, one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
   el('div', { className: 'anyfile' }, dropBox('Drop files here, or click to choose', ['The app finds out which title each file is for', FILES], dropAll, true)), files), wide.matches && el('div', { className: 'shelfright' }, groups, right, planned))];
 }
 
 // One button for the whole list, where that makes sense
 function forAll(tab, state, found, list) {
-  const { check } = state;
-  if (tab === 'all') return button(check && check.whole ? 'Stop checking' : 'Check all timing', check && check.whole ? does(async () => { await call('api/timing/stop', {}); return 'Stopped. What was found so far stays'; })
-    : does(async () => { const { videos } = await call('api/timing/check', {}); return `Checking ${amount(videos, 'subtitle')}. What is off is corrected right away`; }), { key: 'checkall', title: 'Every subtitle that was added. Not what came with the videos' });
+  if (tab === 'all') return null;
   if (!list.length) return null;
   if (tab === 'sound') return button('Fix all', does(async () => { const { videos } = await call('api/trim/first', {}); return `Setting the original sound as default in ${amount(videos, 'video')}. Nothing is removed`; }), { key: 'fixall', title: 'Only sets the original sound as default. Nothing is removed' });
   if (tab === 'errors') return state.wrongs.some(one => one.fix) && button('Fix all', does(async () => { const { videos } = await call('api/timing/fixall', {}); return `Correcting the timing of ${amount(videos, 'subtitle')}`; }), { key: 'fixsync', title: 'Corrects every subtitle that is out of sync, by the amount shown. You can undo it in History' });
@@ -875,10 +875,9 @@ function drawOne(title, tab, data, found) {
   const some = title.episodes.filter(one => picks.has(one.path));
   const leave = title.redo ? button('Keep what I have', does(async () => { await call('api/skip', { title: id }); return 'Nothing was changed'; }), { key: 'keep' + id }) : !title.skipped && skip(id);
   const more = tab !== 'all' && el('a', { className: 'button', href: shelfLink('all', id), key: 'more' + id, title: 'Trim tracks, find a subtitle and fix the timing' }, 'More tools');
-  const tidy = tab === 'all' && title.marks > 0 && button('Clean up', does(async () => { const { files } = await call('api/clean', { title: id }); return `Cleaning up ${amount(files, 'file')}. You can undo it in History`; }), { key: 'clean' + id, title: 'Takes out adverts and marks of whoever made the subtitle' });
   const here = (...names) => tab === 'all' || names.includes(tab);
-  const boxes = [here('found') && drawTimings(id, data, some), here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id, some)].flat().filter(Boolean);
-  return el('section', { className: 'one', 'data-title': id }, el('div', { className: 'headline' }, el('div', { className: 'grow' }, el('h2', {}, title.name), sub(title.version)), tidy, more, tab !== 'extra' && leave),
+  const boxes = [here('found') && drawTimings(id, data, some), tab === 'found' && drawAdverts(id, data, some), here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id, some)].flat().filter(Boolean);
+  return el('section', { className: 'one', 'data-title': id }, el('div', { className: 'headline' }, el('div', { className: 'grow' }, el('h2', {}, title.name), sub(title.version)), more, tab !== 'extra' && leave),
     !title.film && el('div', { className: 'eps' }, title.episodes.map(one => el('button', { type: 'button', key: 'ep' + one.path, className: `${tone(one)}${picks.has(one.path) ? ' pick' : ''}`, title: one.why.join('. ') || 'Clean', 'aria-pressed': String(picks.has(one.path)),
       onclick: () => { if (!picks.delete(one.path)) picks.add(one.path); delete ticks[id]; asking.delete(id); refresh(true); } }, one.short, el('span', { className: 'hide' }, one.why.length ? ' ' + one.why.join('. ') : ' clean')))),
     some.length > 0 && el('div', { className: 'whom' }, el('div', { className: 'grow' }, some.length === 1 ? [el('b', {}, some[0].short), sub(some[0].why.join(' · ') || 'Clean')] : el('b', {}, `${some.length} episodes`)), button('All episodes', () => { picks.clear(); delete ticks[id]; asking.delete(id); refresh(true); }, { className: 'plain', key: 'whole' + id })),
@@ -908,6 +907,20 @@ const minutes = at => `${at >= 3600 ? `${Math.floor(at / 3600)}:${two(at / 60 % 
 function drawTimings(id, data, some) {
   const cards = data.timings.filter(one => one.title === id && (!some.length || some.some(other => other.path === one.path)));
   return [...cards.slice(0, 3).map(drawTiming), cards.length > 3 && el('p', { className: 'sub more3' }, `${amount(cards.length - 3, 'more episode')}, after these`)];
+}
+
+// Adverts, and names of whoever made the subtitle: the lines themselves, so that nothing goes that the user hasn't seen
+const advertLines = lines => el('div', { className: 'adverts' }, lines.slice(0, 12).map(([at, words]) => el('div', {}, el('time', {}, minutes(at)), el('span', {}, words.replace(/\{[^}]*\}/g, '').replace(/\n/g, ' / ')))), lines.length > 12 && sub(`and ${lines.length - 12} more`),
+  !lines.length && sub('It is an ASS file. Clean up saves it as SRT, which every player can show'));
+
+function drawAdverts(id, data, some) {
+  const cards = data.adverts.filter(one => one.title === id && (!some.length || some.some(other => other.path === one.path)));
+  if (!cards.length) return null;
+  const same = new Map();  // episodes with the same lines together
+  for (const one of cards) { const key = JSON.stringify(one.lines.map(([, words]) => words)); same.set(key, [...(same.get(key) || []), one]); }
+  return el('div', { className: 'card asks' }, 'Adverts or names inside', [...same.values()].map(some => el('div', { className: 'gap2' }, some[0].name && sub(some.length > 8 ? `${some.length} episodes` : some.map(one => one.name).join(', ')), advertLines(some[0].lines))),
+    el('div', { className: 'start' }, el('div', { className: 'grow sub' }, 'You can undo it in History'), button('Leave as is', does(async () => { await call('api/clean/leave', { title: id }); return 'Left as it is'; }), { key: 'keepads' + id }),
+      button(cards.length > 1 ? `Clean up ${cards.length} episodes` : 'Clean up', does(async () => { await call('api/clean', { title: id, paths: cards.map(one => one.path) }); return CLEANING; }), { className: 'main', key: 'clean' + id })));
 }
 
 function drawTiming(one) {
@@ -988,13 +1001,14 @@ function drawWrongs(data, id, some = []) {
 }
 
 // --- the three steps
+const CLEANING = 'Cleaned up. You can undo it in History';
 const ONLY = { sound: 'trim', extra: 'trim', new: 'find' }, SEARCHING = 'Searching. You can follow it under Progress';  // the one step that a tab is for
 const delayWords = shift => (Math.abs(shift) < 0.05 ? '0.0 s' : `${Math.abs(shift).toFixed(1)} s ${shift > 0 ? 'later' : 'earlier'}`);
 
 function drawSteps(title, tab, data, lacking, some, dropped) {
   const { id } = title, only = ONLY[tab];
   if (only === 'find' && (!lacking || data.unsaved[id])) return null;
-  const wish = only ? { find: only === 'find', fix: false, shift: 0 } : { find: false, fix: false, shift: 0, ...wishes[id] }, part = some.length ? some : title.episodes, files = part.filter(one => one.file);
+  const wish = only ? { find: only === 'find', fix: false, shift: 0, clean: false } : { find: false, fix: false, shift: 0, clean: false, ...wishes[id] }, part = some.length ? some : title.episodes, files = part.filter(one => one.file);
   const set = change => { wishes[id] = { ...wish, ...change }; asking.delete(id); refresh(true); }, busy = title.busy;
   const tick = (name, details, tone, key, off, onchange) => el('label', { className: 'step' }, el('div', { className: 'grow' }, name, el('div', { className: `sub ${tone}` }, details)), el('input', { type: 'checkbox', checked: wish[key], disabled: off, key: key + id, 'aria-label': name, onchange }));
   // 1. tracks
@@ -1005,6 +1019,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   // 2. subtitle
   const missing = part.filter(one => !one.chinese).length, findWords = busy ? 'Searching' : !missing ? 'Has Chinese' : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
   const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
+  const lines = part.reduce((sum, one) => sum + one.adverts, 0), dirty = part.filter(one => one.adverts), tidy = lines > 0 && [tick('Clean up', dirty.length > 1 ? `Adverts or names inside ${amount(dirty.length, 'episode')}` : 'Adverts or names inside', 'am', 'clean', false, event => set({ clean: event.target.checked })), el('div', { className: 'under' }, advertLines(dirty[0].advert_lines))];
   // 3. timing
   const count = (...names) => files.filter(one => names.includes(one.timing.state)).length, asks = count('off', 'breaks', 'speed', 'unsure', 'inside'), failed = count('failed'), fine = count('ok', 'fixed', 'left'), own = count('own'), rest = files.length - asks - failed - fine - own;
   const [timeWords, timeTone] = !files.length ? (missing ? ['Done with the search', ''] : ['The Chinese is inside the video', 'gn']) : count('now', 'waiting') ? ['Checking', '']
@@ -1014,13 +1029,13 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   const by = number => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => set({ shift: Math.max(-600, Math.min(600, Math.round((wish.shift + number) * 10) / 10)), fix: false, find: false }), { key: 'by' + number, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
   const mover = files.length > 0 && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Or adjust it yourself'), by(-1), by(-0.1), el('span', { className: 'much', role: 'status' }, delayWords(wish.shift)), by(0.1), by(1));
   // and the button that does it
-  const trims = !plan && tracks.count > 0, find = wish.find && !busy, fix = wish.fix && files.length > 0, paths = some.map(one => one.path), any = trims || find || fix || wish.shift;
+  const trims = !plan && tracks.count > 0, find = wish.find && !busy, fix = wish.fix && files.length > 0, paths = some.map(one => one.path), clean = wish.clean && lines > 0, any = trims || find || fix || clean || wish.shift;
   const begin = (at, words) => does(async () => {
-    await call('api/begin', { title: id, paths, gone: trims ? tracks.gone : [], add: trims ? tracks.add : [], at, find, fix, shift: wish.shift });
+    await call('api/begin', { title: id, paths, gone: trims ? tracks.gone : [], add: trims ? tracks.add : [], at, find, fix, clean, shift: wish.shift });
     asking.delete(id); delete ticks[id]; delete wishes[id];
     return words;
   });
-  const told = [trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (files.every(one => one.timing.state === 'own') ? 'It is only measured. If it is off, you decide' : 'What is off is corrected right away'), find && !missing && 'The subtitle you have stays until you choose another'].filter(Boolean);
+  const told = [clean && 'Takes out only the adverts and names', trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (files.every(one => one.timing.state === 'own') ? 'It is only measured. If it is off, you decide' : 'What is off is corrected right away'), find && !missing && 'The subtitle you have stays until you choose another'].filter(Boolean);
   const foot = asking.has(id) && trims ? el('div', { className: 'start' }, el('div', { className: 'grow sub' }, `${tracks.work} ${tracks.add.length ? 'in' : 'from'} ${tracks.videos > 1 ? 'each of ' : ''}${amount(tracks.videos, 'video')}. About ${title.tracks.minutes} min, can't be undone`),
     button('Back', () => { asking.delete(id); refresh(true); }, { key: 'askback' }), button('Start now', begin('', 'Started. You can follow it under Progress'), { key: 'asknow' }),
     el('span', { className: 'later' }, timePicker(title.trim_at, 'askat', at => call('api/settings', { trim_at: at })), button('Schedule', event => begin(title.trim_at, `Trimming is planned: ${dayOf(title.trim_at).toLowerCase()} at ${title.trim_at}`)(event), { className: 'main', key: 'asklater' })))
@@ -1028,7 +1043,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   if (only === 'trim') return [el('div', { className: 'card steps3' }, trimRow, title.tracks && tracks.list), foot];
   if (only) return [el('div', { className: 'card steps3' }, el('div', { className: 'step' }, el('div', { className: 'grow' }, 'Find subtitle', el('div', { className: 'sub am' }, findWords))), byHand), foot];
   return [el('div', { className: 'card steps3' }, trimRow, open && title.tracks && tracks.list,
-    tick('Find subtitle', findWords, busy || title.skipped && missing ? '' : missing ? 'am' : 'gn', 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand,
+    tick('Find subtitle', findWords, busy || title.skipped && missing ? '' : missing ? 'am' : 'gn', 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand, tidy,
     tick('Fix timing automatically', timeWords, timeTone, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
 }
 
@@ -1164,6 +1179,15 @@ function drawUploads({ shows }) {
 }
 
 // --- settings ---------------------------------------------------------------------------------
+// A long job, so it says what it will do and asks first
+function drawCheckAll({ check, counts }) {
+  const ask = on => () => { if (on) opened.add('checkall'); else opened.delete('checkall'); refresh(true); }, name = 'Check all timing', all = amount(counts.added, 'subtitle');
+  if (check && check.whole) return row(name, '', [`Checking ${Math.min(check.done + 1, check.total)} of ${check.total}`], button('Stop', does(async () => { await call('api/timing/stop', {}); return 'Stopped. What was found so far stays'; }), { key: 'checkstop' }));
+  if (!opened.has('checkall')) return row(name, '', ['Not needed for new subtitles, as each one is checked when it is added. Leaves out what came with the videos'], button('Check', ask(true), { key: 'checkall', disabled: !counts.added }));
+  return row(name, '', [`It listens to ${all}, which can take a few hours. What is off is corrected right away, and you can undo it in History`], el('div', { className: 'bt' }, button('Cancel', ask(false), { key: 'checkno' }),
+    button(`Check ${all}`, does(async () => { opened.delete('checkall'); const { videos } = await call('api/timing/check', {}); return `Checking ${amount(videos, 'subtitle')}. You can follow it under Progress`; }), { className: 'main', key: 'checkyes' })));
+}
+
 function drawSettings(data) {
   const { options } = data, change = given => call('api/settings', given).then(() => refresh(true), error => say(error.message));
   const setting = (name, details, field) => el('label', { className: 'line' }, el('div', { className: 'grow' }, name, sub(details)), field);
@@ -1208,7 +1232,7 @@ function drawSettings(data) {
         app('FlareSolverr', "Gets past r3sub's browser check", tag(...(SOLVER_STATES[solver.state] || [solver.state, 'bad'])), () => drawSolver(solver)),
         app('Link for Sonarr and Radarr', 'Tells the app about a new video right away', null, () => box(el('div', { className: 'sub' }, 'Without this, new videos are found once a day at 05:20. Add the link under Settings, Connect, Webhook, with only "On File Import" and "On File Upgrade" ticked'), links))),
       el('h3', {}, 'Library'),
-      el('div', { className: 'rows' }, row('Look for new videos', '', ['Also done by itself every day at 05:20'], button('Look now', does(async () => { await call('api/scan', {}); return 'Looking'; }))),
+      el('div', { className: 'rows' }, row('Look for new videos', '', ['Also done by itself every day at 05:20'], button('Look now', does(async () => { await call('api/scan', {}); return 'Looking'; }))), drawCheckAll(data),
         setting('Fix unclear Chinese labels in the video', ['Changes only the label, never picture, sound or subtitles. Files that a torrent still uses wait until it\'s gone'], check('fix', options.fix_labels, on => ({ fix_labels: on }))))))];
 }
 

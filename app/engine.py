@@ -99,7 +99,7 @@ class Engine:
         self.fix_labels = self.store.setting("fix_labels", False)
         self.paused, self.stopped, self.failures = self.store.setting("paused", False), "", 0
         self.trim_new, self.origins = self.store.setting("trim_new", False), self.store.setting("origins", {})
-        self.mine = threading.local()  # which worker this is
+        self.mine, self.shown = threading.local(), {}  # which worker this is, and what advert_lines() found
         self.now, self.scripts, self.halt, self.played = {}, {}, "", lambda path: False  # played: whether someone is watching a video
         left = self.store.setting("part", "")  # a copy that wasn't finished before a restart
         if left.endswith(".part") and os.path.realpath(left).startswith(self.media + os.sep) and os.path.isfile(left):
@@ -288,7 +288,7 @@ class Engine:
             return 0
         path = os.path.join(os.path.dirname(full), name)
         info = os.stat(path)
-        stamp, row = f"{name}:{info.st_size}:{info.st_mtime_ns}", self.store.one("SELECT stamp, count FROM marks WHERE path = ?", relative)
+        stamp, row = f"2:{name}:{info.st_size}:{info.st_mtime_ns}", self.store.one("SELECT stamp, count FROM marks WHERE path = ?", relative)
         if row and row[0] == stamp:
             return row[1]
         count = 0
@@ -298,6 +298,25 @@ class Engine:
             count = max(len(marked(lines)) if lines else 0, kind != "srt")
         self.store.write("INSERT OR REPLACE INTO marks VALUES(?, ?, ?)", relative, stamp, int(count))
         return int(count)
+
+    def advert_lines(self, relative):
+        """[(seconds, words)] of what clean() would take out, to show it before. One that is typed letter by letter is only told as a whole."""
+        row = self.store.one("SELECT stamp FROM marks WHERE path = ? AND count > 0", relative)
+        if not row:
+            return []
+        if self.shown.get(relative, ("",))[0] != row[0]:
+            found = []
+            with contextlib.suppress(OSError, ValueError, IndexError, Trouble):
+                raw, kind, _ = self.file_of(os.path.dirname(self.full(relative)), row[0].split(":", 1)[1].rsplit(":", 2)[0])
+                lines = parse(raw, kind)
+                for i in sorted(marked(lines)):
+                    start, words = lines[i][0], lines[i][2].strip()
+                    if found and words.startswith(found[-1][1]) and start - found[-1][2] < 2:
+                        found[-1][1:] = [words, start]
+                    else:
+                        found.append([start, words, start])
+            self.shown[relative] = row[0], [(round(start, 1), words[:200]) for start, words, _ in found]
+        return self.shown[relative][1]
 
     def clean(self, relative, _):
         """Take adverts and marks out of the Chinese file, and make it an SRT. Words and timing stay. The old file is kept, so it can be undone."""

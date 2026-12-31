@@ -10,10 +10,13 @@ TIME = re.compile(r"(\d+):(\d\d?):(\d\d?)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d?):(\d
 ASS_TIME = re.compile(r"^(\d+):(\d\d?):(\d\d?)[.:](\d{1,3})$")
 COMMON = set("的一是我不了在你有他這这人們们來来就說说到要那也會会個个好嗎吗什麼么沒没")
 # lines that advertise a website or the uploader instead of translating the film
-ADVERT = re.compile(r"www\.|https?://|gamedisc|字幕網|字幕网|字幕組|字幕组|字幕製作|字幕制作|轉載|转载|學習交流|学习交流|\bSubHD\b|R3字幕|\bR3sub\b|[—-]\s*R3\s*$|(QQ|微信|加群)", re.I)
+ADVERT = re.compile(r"www\.|https?://|gamedisc|字幕網|字幕网|字幕組|字幕组|字幕製作|字幕制作|轉載|转载|學習交流|学习交流|\bSubHD\b|R3字幕|\bR3sub\b|[—-]\s*R3\s*$|(QQ|微信|加群)|官方隨行播客|各播客平台", re.I)
 
 # who translated or timed it, as a line of its own
 CREDIT = re.compile(r"[\W_]*(?:中文)?(?:字幕)?\s*(?:翻譯|翻译|譯者|译者|聽譯|听译|校對|校对|校訂|校订|時間軸|时间轴|調軸|调轴|製作|制作|後期|后期|特效|整理)\s*[:：★☆@＠]\s*[^。！？!?…]{1,30}")
+
+# what can't be anything that somebody says in a film, so it goes wherever it is in the first half
+SURE = re.compile(r"gamedisc|字幕網|字幕网|字幕組|字幕组|\bSubHD\b|R3字幕|\bR3sub\b", re.I)
 
 
 # --- text ---------------------------------------------------------------------------------------
@@ -255,7 +258,9 @@ def marked(lines):
 
 
 def is_advert(words, start, lines):
-    """Only near the start or the end, so a website named in the film itself stays."""
-    near = start < 120 or start > lines[-1][0] - 180
-    # after the last line, the name of the translator disturbs nobody and may stay
-    return near and bool(ADVERT.search(words or "") or start < 120 and CREDIT.fullmatch((words or "").strip()))
+    """Near the start or the end anything that looks like one, so a website named in the film itself stays. In the rest of the first half only what is sure."""
+    words, last = (words or "").strip(), lines[-1][0]
+    if start < 120 or start > last - 180:
+        # after the last line, the name of the translator disturbs nobody and may stay
+        return bool(ADVERT.search(words) or start < 120 and CREDIT.fullmatch(words))
+    return start < last / 2 and bool(SURE.search(words) or "字幕" in words and CREDIT.fullmatch(words))

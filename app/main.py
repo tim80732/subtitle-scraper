@@ -189,7 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/find":
             app.find_again(int(given["title"]))
         elif path == "/api/clean":
-            return {"files": app.clean(int(given["title"]))}
+            return {"files": app.clean(int(given["title"]), [str(one) for one in given.get("paths") or []])}
+        elif path == "/api/clean/leave":
+            app.keep_adverts(int(given["title"]))
         elif path == "/api/hold":
             app.hold(bool(given["on"]))
         elif path == "/api/resume":
@@ -238,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
             app.plan_trim(int(given["title"]), [str(name) for name in given["gone"]], str(given.get("at") or ""), [str(name) for name in given.get("add") or []])
         elif path == "/api/begin":
             app.begin(int(given["title"]), [str(one) for one in given.get("paths") or []], [str(name) for name in given.get("gone") or []], [str(name) for name in given.get("add") or []],
-                      str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0))
+                      str(given.get("at") or ""), bool(given.get("find")), bool(given.get("fix")), float(given.get("shift") or 0), bool(given.get("clean")))
         elif path == "/api/agent":
             try:
                 app.use_helper(str(given["name"]), str(given["address"]), str(given.get("key", "")), str(given["prompt"]))
@@ -353,7 +355,7 @@ def main():
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
     Handler.engine = engine
-    app.tracks, app.stop_trim, engine.played = engine.library_tracks, engine.stop, lambda path: app.is_played(HERE, path)
+    app.tracks, app.stop_trim, app.advert_lines, engine.played = engine.library_tracks, engine.stop, engine.advert_lines, lambda path: app.is_played(HERE, path)
     app.start()
     engine.start()
     threading.Thread(target=ai.start, daemon=True).start()

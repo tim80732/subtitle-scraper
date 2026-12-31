@@ -8,7 +8,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Library** takes the place of To do and Tools: what runs now and every title on the left, and for the chosen one its episodes and, under All, three steps with one
   Start button: trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
 - **For some episodes only**: press the ones you mean, and all three steps are only for those.
-- **To do has six groups**: Subtitle found, Manual download, Wrong sound, Not searched, Extra tracks and Errors, and each one shows only what it is for.
+- **To do has six groups**: Needs review, Manual download, Wrong sound, Not searched, Extra tracks and Errors, and each one shows only what it is for.
   Wrong sound is new: titles that start with a dub, with one button that makes the original sound the default everywhere, without removing anything.
   Extra tracks isn't counted, because they do no harm.
 - **Your own agent**: a link for a manual download can be sent to it with one press, with a prompt that you write yourself. A bar under the link shows how far it is, and the same episode can't be sent twice.
@@ -19,6 +19,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **A video that is replaced under the same name** no longer keeps the subtitles of the old one: its own are saved again, and one that was added is checked.
 - **Chinese that came with the video** is never moved by itself. Check all timing leaves it out.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
+- **Adverts in a subtitle count as an issue**: yellow, first in the list, and under Needs review with the exact lines. A step of its own takes them out. Check all timing is on the Settings page now, and asks first.
 - The words below the three steps are green if all is well and yellow if something isn't.
 - Under All, extra tracks are kept until you untick them, except where players start with a dub. In the group Extra tracks they are unticked already.
 - What was called "AI" is now called "LLM", to tell it from your agent. Only the name changed.
