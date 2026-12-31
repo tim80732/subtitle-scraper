@@ -21,12 +21,13 @@ AROUND = 2         # seconds that are looked at before and after the start of a 
 FEWEST = 20        # lines that are needed to say anything
 EXACT = 0.06       # how far the result may vary when other lines are picked
 CLEAR = 0.5        # how clearly the voices of each piece have to begin at the same moment as in the others. Right ones reach 0.6 to 3, others mostly 0.3
+DRIFT = 1.0        # seconds from start to end that count as another speed. Real ones are 7 s or more in a film; less is only how two translators work
 SAME = 0.25        # parts whose difference is smaller than this are one
 
 
 def edged(change, length):
     """Whether a change isn't the same everywhere, because of another speed or other breaks for adverts."""
-    return bool(change.get("jumps")) or abs(change.get("speed", 1) - 1) * length >= 0.3
+    return bool(change.get("jumps")) or abs(change.get("speed", 1) - 1) * length >= DRIFT
 
 
 def words(change):
@@ -157,7 +158,7 @@ def whole(sound, lines):
         shift += own if own is not None and abs(own - lead) <= 0.3 else lead
         if not parts or abs(shift - parts[-1][1]) > SAME:
             parts.append((low, shift))
-    if abs(found["speed"] - 1) * lines[-1][1] < 0.3 and len(parts) == 1:
+    if abs(found["speed"] - 1) * lines[-1][1] < DRIFT and len(parts) == 1:
         return simple(found["shift"] + lead)
     drifts = abs(found["speed"] - 1) > 1e-6
     parts = [(at, 0.0 if fine(shift) and not drifts else round(shift - MIDDLE, 2)) for at, shift in parts]  # a part that is right stays as it is
