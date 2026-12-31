@@ -141,13 +141,20 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False):
     return whole(from_sound(path, run_all or run), lines)
 
 
+def loose(found):
+    """For lines that somebody set without much care: right on average, and no part of the video is anywhere else. Then there is nothing to correct."""
+    lead, count = told(found), min(10, len(found) // 12)
+    parts = [rise([row for _, row in found[len(found) * n // count:len(found) * (n + 1) // count]]) for n in range(count)] if count >= 5 else []
+    return simple(lead) if parts and lead is not None and fine(lead) and all(abs(part - lead) <= 0.5 for part in parts) else {"state": "unsure"}
+
+
 def whole(sound, lines):
     """The same by all of the sound, which also shows another speed and other breaks."""
     lines = sorted((line for line in lines if line[1] > line[0]), key=lambda line: line[0])
-    found = fit(sound, lines)
+    found, voice, starts = fit(sound, lines), unpack(sound["voice"]), firsts(lines)
     if not found:
-        return {"state": "unsure"}
-    voice, change, starts = unpack(sound["voice"]), Change(found), firsts(lines)
+        return loose(around(voice, starts))
+    change = Change(found)
     every = around(voice, [change(at) for at in starts])
     lead = told(every)
     if lead is None:
