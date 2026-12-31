@@ -46,7 +46,7 @@ QUIET = 120             # seconds that a video must have been left alone before 
 TORRENTS = 1800         # seconds between looks whether a torrent still uses a video
 KEPT = 30 * 86400       # seconds that a subtitle which was replaced stays in the backups
 SLIGHT = 0.4            # seconds that a subtitle may be off before the page mentions it at all
-TURNS, PICTURES = 3, 8  # how often the AI gets other lines of a track when it isn't sure, and how many each time
+TURNS, PICTURES = 3, 8  # how often the LLM gets other lines of a track when it isn't sure, and how many each time
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(path TEXT PRIMARY KEY, stamp TEXT, tracks TEXT, known TEXT, tried TEXT, pair TEXT, problem TEXT);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, path TEXT, body TEXT);
@@ -91,6 +91,7 @@ class Engine:
         shutil.rmtree(self.stage, ignore_errors=True)
         os.makedirs(self.stage)
         self.store, self.wake, self.row = Store(os.path.join(config, "engine.db"), SCHEMA), threading.Condition(), threading.RLock()
+        self.store.write("UPDATE placed SET source = replace(source, 'checked by the AI', 'checked by the LLM') WHERE source LIKE '%checked by the AI%'")  # as it was called up to 1.3
         self.ident = self.store.setting("ident") or self.store.set("ident", uuid.uuid4().hex)
         self.keep, self.save_new = self.store.setting("keep", {"zh": True, "en": True}), self.store.setting("save_new", True)
         self.fix_labels = self.store.setting("fix_labels", False)
@@ -925,12 +926,12 @@ class Engine:
         return [t for t in self.unclear(relative, tracks) if known.get(str(t["nth"])) in answers and (t["codec"] == PICTURE or question != "which")]
 
     def question(self, relative, tracks, known, zh):
-        """taiwan: several Traditional tracks, and only the user can tell which one is Taiwanese. which: there is no AI to look at a track."""
+        """taiwan: several Traditional tracks, and only the user can tell which one is Taiwanese. which: there is no LLM to look at a track."""
         answers = [known.get(str(t["nth"])) for t in self.unclear(relative, tracks)]
         return "taiwan" if "choose" in answers else "which" if zh == "check" and not self.ai.ready else ""
 
     def sweep(self):
-        """Look at all unclear labels again after the AI or the setting for labels changed."""
+        """Look at all unclear labels again after the LLM or the setting for labels changed."""
         now = [self.fix_labels, self.ai.signature()]
         if self.store.setting("swept") != now:
             with self.store.together():
@@ -1008,7 +1009,7 @@ class Engine:
             self.store.write("UPDATE videos SET known = ? WHERE path = ?", json.dumps(known), relative)
 
     def read_pictures(self, full, nth):
-        """What the AI says a picture track is, or unclear if it still isn't sure after seeing other lines."""
+        """What the LLM says a picture track is, or unclear if it still isn't sure after seeing other lines."""
         lines, kinds = [], []
         for turn in range(TURNS):
             samples = [sample["png"] for sample in glimpses(full, nth, PICTURES, turn)]

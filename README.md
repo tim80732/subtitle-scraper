@@ -5,11 +5,11 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 > **Built by AI.** The code and docs in this repository were written by Claude (Anthropic's AI model), directed and tested by [@tim80732](https://github.com/tim80732). It's used on a real library, but review it yourself before trusting it with files you can't replace, and keep backups.
 
 - **After an import** it saves the built-in subtitles next to the video. The words decide which Chinese it is, not the label.
-- **When Chinese is missing** it searches r3sub by itself, for every title that was never searched for, again after 1, 3, 7 and 14 days for new imports, and once a month for everything that is still missing, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an AI compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an AI, or if you prefer that in Settings, you choose yourself.
+- **When Chinese is missing** it searches r3sub by itself, for every title that was never searched for, again after 1, 3, 7 and 14 days for new imports, and once a month for everything that is still missing, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an LLM compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an LLM, or if you prefer that in Settings, you choose yourself.
 - **When a site only lets browsers download**, such as SubHD, you get a direct link to the best match for each title. Drop all your downloads in one box: the app finds out which title each file is for, by its name or by its timing, and does the rest.
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
-- **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an AI, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
+- **Unclear track labels** ("Chinese", "Chinese-PGS" or nothing) are corrected in the video itself. Text tracks are judged by their words. Picture tracks (PGS) are read by an LLM, if you connect one. Only when several tracks are Traditional do you have to say which one is Taiwanese; the page shows the same moments of each side by side.
 - **Overview** shows how many movies and episodes are clean, what runs now, what is planned, what was finished last and what is new in your library. Clean means: it has Chinese, the subtitle isn't known to be out of sync, and players don't start with a dub. Library shows what runs now as well, and on the other pages a bar at the bottom does.
 - **Library** has every title, and for each one the same three steps: trim tracks, find a subtitle, fix the timing. **To do** in it has what needs you, in six groups. See below.
 - **History** lists every subtitle that was added or cleaned up, every timing that was fixed and every label that was corrected, and can undo them. You can search it and pick one kind of change. It also lists what was trimmed, which can't be undone.
@@ -101,14 +101,14 @@ Optional, both on the Settings page. New subtitles and trimmed videos then show 
 - **Plex:** press Sign in with Plex and allow the app on Plex's own page. It finds the address of your server by itself. The app talks to plex.tv only for that, and never sees your password. You can take its access away under Authorized Devices in your Plex account.
 - **Jellyfin:** an address and an API key.
 
-## The AI
+## The LLM
 
 Optional. Any OpenAI-compatible API with a model that can see pictures works, also one on your own computer. It has two jobs:
 
-- **Unclear picture tracks:** it gets eight pictures and copies their text. The characters in that text and the AI's own answer have to agree. If it isn't sure after three looks, the label stays as it is, and History says so.
+- **Unclear picture tracks:** it gets eight pictures and copies their text. The characters in that text and the LLM's own answer have to agree. If it isn't sure after three looks, the label stays as it is, and History says so.
 - **Downloads whose timing fits:** it gets up to 16 moments with the built-in line and the Chinese line, translates each and says whether they mean the same. At least three in four have to. It also notices mainland wording in Traditional characters; then another subtitle that fits goes first, if there is one. Without a built-in subtitle, it only checks that nothing speaks against the title.
 
-If it doesn't answer, the app tries again every 15 minutes. Without an AI, the app shows you the pictures and the choices.
+If it doesn't answer, the app tries again every 15 minutes. Without an LLM, the app shows you the pictures and the choices.
 
 Whether ordinary written Chinese is from Taiwan or Hong Kong can't be told reliably, so a single Traditional track is simply labelled "Chinese (Traditional)".
 

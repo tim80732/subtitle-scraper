@@ -275,7 +275,7 @@ function sorted(data) {
 }
 
 // --- the bar at the bottom --------------------------------------------------------------------
-const STAGES = [['search', 'Search'], ['download', 'Download'], ['timing', 'Timing'], ['ai', 'AI'], ['done', 'Completed']];
+const STAGES = [['search', 'Search'], ['download', 'Download'], ['timing', 'Timing'], ['ai', 'LLM'], ['done', 'Completed']];
 const HOLD = 15000, holding = new Map(), SAVED = /^(Chinese(?: and English)?) saved from the video/;
 let known = null, unfolded = false, showing = '', worked = '';
 
@@ -555,7 +555,7 @@ function drawTitle(title) {
   parts.push(title.labels.length && el('div', { className: 'rows buttons' }, labelRows(title.labels)));
   if (!title.videos.length) {
     if (title.labels.length) return parts;
-    parts.push(el('p', { className: 'buttons' }, title.reading ? "The AI still has to look at a Chinese track in here." : 'Chinese is in place here.'),
+    parts.push(el('p', { className: 'buttons' }, title.reading ? "The LLM still has to look at a Chinese track in here." : 'Chinese is in place here.'),
       el('div', { className: 'buttons' }, !title.busy && go('Find subtitle', 'api/find', { title: title.id }, 'Searching. The subtitle you have stays until you choose another'),
         title.marks > 0 && go('Clean up', 'api/clean', { title: title.id }, 'Cleaning up. You can undo it in History')),
       title.marks > 0 && sub('It has adverts or marks of whoever made it in it. Clean up takes only those out'),
@@ -1044,7 +1044,7 @@ function drawHistory(data) {
         : entry.note === 'torrent' ? "Its torrent is still active, so the label is changed once that's gone" : 'Changed in a few minutes'],
       tag(failed ? 'Problem' : 'Waiting', failed ? 'bad' : 'warn'), failed && button('Try again', does(() => call('api/retry', { path: entry.path })), { key: 'retry' + entry.id }));
     }),
-    ...data.reading.map(name => row(name, '', [`Has a Chinese track without a clear label. The AI can't look at it now (${(AI_STATES[data.ai] || [data.ai])[0].toLowerCase()}), so it is tried again later`], tag('Waiting', 'warn'))),
+    ...data.reading.map(name => row(name, '', [`Has a Chinese track without a clear label. The LLM can't look at it now (${(AI_STATES[data.ai] || [data.ai])[0].toLowerCase()}), so it is tried again later`], tag('Waiting', 'warn'))),
   ];
   // one block for what was done to a title on one day
   const blocks = new Map(), put = (entry, kind, words, undo) => {
@@ -1144,8 +1144,8 @@ function drawSettings(data) {
         setting('Trim new videos', ['Right after the import, before the subtitle search. Keeps the original sound, English and Traditional Chinese'], check('trim_new', options.trim_new, on => ({ trim_new: on }))),
         setting('Save built-in subtitles after each import', [], check('save_new', options.save_new, on => ({ save_new: on }))),
         setting('Search online when Chinese is missing', ['New imports again after 1, 3, 7 and 14 days, and everything that is still missing once a month. Not what you skipped'], check('search_new', options.search_new, on => ({ search_new: on }))),
-        setting('When something is found', [ai.state === 'off' && options.approve === 'ai' && 'No AI is connected yet, so the app asks you'],
-          select('approve', options.approve, [['ai', 'Let the AI decide'], ['timing', 'Use it if timing matches'], ['me', 'Ask me first']], value => ({ approve: value }))),
+        setting('When something is found', [ai.state === 'off' && options.approve === 'ai' && 'No LLM is connected yet, so the app asks you'],
+          select('approve', options.approve, [['ai', 'Let the LLM decide'], ['timing', 'Use it if timing matches'], ['me', 'Ask me first']], value => ({ approve: value }))),
         setting('Preferred type', [], select('prefer', options.prefer, [['sup', 'PGS, then SRT'], ['srt', 'SRT, then PGS']], value => ({ prefer: value })))),
       el('h3', {}, 'Where to search'),
       el('div', { className: 'rows' },
@@ -1154,7 +1154,7 @@ function drawSettings(data) {
         row('Zimuku', '', ["Doesn't let apps in at all, so you search and download there. The app does the rest with the file"], tag('By hand')))),
     part('half', el('h3', {}, 'Connected apps'),
       el('div', { className: 'rows' },
-        app('AI', 'Checks that the words of a subtitle are right', tag(...(AI_STATES[ai.state] || [ai.state, 'bad'])), () => drawAI(ai)),
+        app('LLM', 'Checks that the words of a subtitle are right', tag(...(AI_STATES[ai.state] || [ai.state, 'bad'])), () => drawAI(ai)),
         app('Sonarr', 'Tells the original language of a show', serviceTag(sonarr), () => drawSonarr(sonarr, 'Sonarr')),
         app('Radarr', 'Tells the original language of a movie', serviceTag(radarr), () => drawSonarr(radarr, 'Radarr')),
         app('Plex', 'Shows new subtitles and trimmed videos right away', plexTag(plex), () => drawPlex(plex, data.counts.videos)),
@@ -1260,13 +1260,13 @@ const drawAgent = agent => drawApp('Agent', { name: agent.name, address: agent.a
   } });
 
 function drawAI(ai) {
-  const typed = drafts.AI || {}, listed = ai.models.length > 0 && (typed.address === undefined || typed.address === ai.address);
-  return drawApp('AI', { address: ai.address, model: ai.model }, { works: ai.state === 'connected', title: host(ai.address), details: [ai.model, ai.took > 0 && `read a test picture in ${ai.took} s`].filter(Boolean).join(', '),
+  const typed = drafts.LLM || {}, listed = ai.models.length > 0 && (typed.address === undefined || typed.address === ai.address);
+  return drawApp('LLM', { address: ai.address, model: ai.model }, { works: ai.state === 'connected', title: host(ai.address), details: [ai.model, ai.took > 0 && `read a test picture in ${ai.took} s`].filter(Boolean).join(', '),
     fields: [['address', 'Address', 'http://…:8000/v1'], ['model', 'Model', 'The first one it has', listed && [...new Set([typed.model || ai.model, ...ai.models])].filter(Boolean)], ['key', 'Key', ai.key ? 'Saved' : 'Only if it needs one']], question: 'What do I need?',
     help: ['Any OpenAI-compatible API with a model that can see pictures, also one on your own computer', 'It reads picture subtitles, and checks that a download says the same as the video. Only a few subtitle lines are sent there', 'Without it, the app asks you'],
     save: async given => {
       const { state } = await call('api/ai', given);
-      return [state === 'connected', { connected: 'The AI can read subtitles', off: 'Saved. The app asks you instead' }[state] || outcome(state, AI_STATES)];
+      return [state === 'connected', { connected: 'The LLM can read subtitles', off: 'Saved. The app asks you instead' }[state] || outcome(state, AI_STATES)];
     } });
 }
 

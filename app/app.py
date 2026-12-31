@@ -25,7 +25,7 @@ from timing import clock, compare, long_gap
 from voices import OUT, Change
 
 DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True, "trim_new": False, "trim_at": "02:00"}
-REVIEWS = 3                 # how often the AI gets other lines of a download when it isn't sure
+REVIEWS = 3                 # how often the LLM gets other lines of a download when it isn't sure
 MOST, ENOUGH = 4, 2         # downloads tried in one search, and the number of fitting ones after which it stops
 LOOKS = 12                  # results opened in one search to see which files they hold
 SILENCE = 4 * 3600          # seconds without any answer after which a server's comparison is given up
@@ -268,6 +268,8 @@ class App:
                 self.store.write(f"ALTER TABLE trims ADD COLUMN {column} INTEGER DEFAULT 0")
         # before SubHD was searched by IMDb number and Chinese name, it could find nothing or another show
         self.store.write("UPDATE titles SET hd = '' WHERE hd != '' AND hd NOT LIKE '%\"chinese\"%'")
+        for table, column in (("events", "text"), ("titles", "note"), ("runs", "steps")):  # up to 1.3 the LLM was called AI
+            self.store.write(f"UPDATE {table} SET {column} = replace(replace({column}, 'the AI', 'the LLM'), 'The AI', 'The LLM') WHERE {column} LIKE '%checked by the AI%' OR {column} LIKE 'The AI %' OR {column} LIKE '%\"The AI %'")
         if not self.store.setting("given"):  # files of the user from before they were remembered by title
             with self.store.together():
                 for name, folder, titles, at in self.store.read("SELECT name, folder, titles, at FROM drops WHERE problem = ''"):
@@ -294,12 +296,12 @@ class App:
         return {**DEFAULTS, **given}
 
     def judge_is(self):
-        """Who decides about downloads: ai, timing or me. Without an AI that is the user."""
+        """Who decides about downloads: ai, timing or me. Without an LLM that is the user."""
         approve = self.options()["approve"]
         return approve if approve != "ai" or self.ai.ready else "me"
 
     def review_waiting(self):
-        """Let the AI look at what is still waiting for the user, and at what an error kept it from."""
+        """Let the LLM look at what is still waiting for the user, and at what an error kept it from."""
         if self.judge_is() == "ai":
             for title, state in self.store.read("SELECT id, state FROM titles WHERE state IN ('choose', 'none') AND NOT redo"):
                 if state == "choose" or any(self.sure(r) and self.hopeful(r) for row in self.choices(title) for r in row[4].values()):
@@ -307,7 +309,7 @@ class App:
 
     @staticmethod
     def hopeful(result):
-        """The AI didn't read it yet, or agreed with it."""
+        """The LLM didn't read it yet, or agreed with it."""
         return not result.get("review") or result["review"]["ok"]
 
     def ai_changed(self):
@@ -845,7 +847,7 @@ class App:
             self.store.write("UPDATE runs SET state = ?, stage = ?, steps = ?, ended = ? WHERE id = ?", state, stage, json.dumps(steps), now, ident)
 
     def undecided(self, title, rows=None, paths=None):
-        """Why the user has to look at what was found although an AI decides: it isn't sure, or the timing leaves a doubt. Empty if there is nothing to decide."""
+        """Why the user has to look at what was found although an LLM decides: it isn't sure, or the timing leaves a doubt. Empty if there is nothing to decide."""
         return next((why for _, _, why in self.doubts(title, rows, paths)), "")
 
     def doubtful(self, title, rows=None, paths=None):
@@ -869,9 +871,9 @@ class App:
                 continue
             share = result.get("good", 0) / max(1, result.get("points", 1))
             if result.get("mostly"):
-                yield path, share, f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The AI {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
+                yield path, share, f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The LLM {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
             elif review:
-                yield path, share, f"The AI isn't sure: {review['why']}"
+                yield path, share, f"The LLM isn't sure: {review['why']}"
             elif result["verdict"] == "unsure":
                 yield path, share, "The sound gave no clear answer"
             else:
@@ -943,7 +945,7 @@ class App:
             going[working["id"]]["path"] = next((path for name, path in reading if self.title_id(name, path) == working["id"]), "")
         for title, kind, after in tasks:
             if kind == "review" and title not in going:
-                going[title] = {"what": "", "kind": kind, **({"until": after, "why": "The AI doesn't answer"} if after > now else {})}
+                going[title] = {"what": "", "kind": kind, **({"until": after, "why": "The LLM doesn't answer"} if after > now else {})}
         for title in list(self.adding.values()):
             going.setdefault(title, {"what": "saving it next to the video", "kind": "add"})
         if quiet and not held and not working:  # the first one shows what everything waits for
@@ -989,7 +991,7 @@ class App:
         note = found.note if note is None else note
         if self.judge_is() == "ai" and not found.redo:
             if good and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", title):
-                note = "Found something. The AI checks it next" if self.ai.state == "connected" else "Found something. It waits until the AI can check it"
+                note = "Found something. The LLM checks it next" if self.ai.state == "connected" else "Found something. It waits until the LLM can check it"
             good = False  # nobody is asked; it is searched for again later
         state = "" if not paths else "choose" if good else "none" if note else ""
         self.store.write("UPDATE titles SET state = ?, note = ? WHERE id = ?", state, note if state == "none" else "", title)
@@ -1141,7 +1143,7 @@ class App:
     @staticmethod
     def refused(title):
         """Whether something was downloaded for a title, and none of it was good."""
-        return bool(re.match(r"\d+ downloads? checked|The AI checked|Your file", title.note))
+        return bool(re.match(r"\d+ downloads? checked|The LLM checked|Your file", title.note))
 
     def search_subhd(self, title, _):
         """What the user could get on SubHD, which only lets people download."""
@@ -1319,7 +1321,7 @@ class App:
         return best
 
     def judge_each(self, title, wanted, folder, files, sure):
-        """[what judge() says]. Several picture files whose names don't tell which Chinese they are count one by one, so that the AI can."""
+        """[what judge() says]. Several picture files whose names don't tell which Chinese they are count one by one, so that the LLM can."""
         unclear = [f for f in files if f["kind"] == "sup" and not language_of(f["name"])] if title.season < 0 else []
         groups = [[f for f in files if f not in unclear], *([f] for f in unclear[:8])] if len(unclear) > 1 else [files]
         self.mark(title.id, "timing")
@@ -1498,12 +1500,12 @@ class App:
         lacking = {episode_of(path.rsplit("/", 1)[-1]) for path in wanted} if title.season >= 0 else set()
         if done:
             words = [KINDS[done[0]["kind"]], self.change_words(done[0]) if title.season < 0 else f"for {amount(len(done), 'episode')}",
-                     "checked by the AI" if all((r.get("review") or {}).get("ok") for r in done) else ""]
+                     "checked by the LLM" if all((r.get("review") or {}).get("ok") for r in done) else ""]
             return {**found, "text": " · ".join(filter(None, words)), "state": "added"}
         if not wanted or results and not {r["path"] for r in results} & wanted or episodes - {None} and None not in episodes and not episodes & lacking:
             return {**found, "text": "Chinese is in place here", "state": "added"}
         if any(self.sure(r) and self.hopeful(r) for r in results) and self.store.one("SELECT 1 FROM tasks WHERE title = ? AND kind = 'review'", ident):
-            return {**found, "text": "The AI checks it next" if self.ai.state == "connected" else "It waits until the AI can check it"}
+            return {**found, "text": "The LLM checks it next" if self.ai.state == "connected" else "It waits until the LLM can check it"}
         if title.state == "choose":
             return {**found, "text": "It's up to you", "state": "look"}
         if any(r.get("mostly") for r in results) and self.undecided(ident):
@@ -1512,7 +1514,7 @@ class App:
         if gap and not any(r.get("review") for r in results):  # perhaps only a song, but the user should know
             return {**found, "text": f"It fits, but has no Chinese between {clock(gap[0])} and {clock(gap[1])}", "state": "look"}
         why = [r["review"]["why"] for r in results if r.get("review") and not r["review"]["ok"]]
-        return {**found, "text": f"The AI isn't convinced: {why[0]}" if why else title.note or "It doesn't fit this version", "state": "look" if results else "problem"}
+        return {**found, "text": f"The LLM isn't convinced: {why[0]}" if why else title.note or "It doesn't fit this version", "state": "look" if results else "problem"}
 
     # --- choosing -------------------------------------------------------------------------------
     def choices(self, title):
@@ -1543,7 +1545,7 @@ class App:
             self.use(rows[0][0])
 
     def review(self, title, _):
-        """Let the AI read what fits by its timing, best first, and use the first one that it agrees with for every video."""
+        """Let the LLM read what fits by its timing, best first, and use the first one that it agrees with for every video."""
         rows, chosen, refused, wanted = self.choices(title.id), collections.defaultdict(set), 0, self.wanted(title.id)
         self.mark(title.id, "ai")
         for video in wanted:
@@ -1568,7 +1570,7 @@ class App:
                     self.inspect(title, ident, video.path)
         self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
         with self.store.together():  # otherwise the first could be in place before the second is noted
-            still = {video.path for video in self.wanted(title.id)}  # an episode may have got its subtitle while the AI read the others
+            still = {video.path for video in self.wanted(title.id)}  # an episode may have got its subtitle while the LLM read the others
             if title.id in self.adding.values():  # or it is being saved right now, after another check
                 still -= {path for row in self.choices(title.id) for path, result in row[4].items() if result.get("used")}
             for ident, paths in chosen.items():
@@ -1576,10 +1578,10 @@ class App:
                     self.use(ident, paths & still)
         if sum(map(len, chosen.values())) == len(wanted):
             return ""
-        return f"The AI checked {amount(refused, 'subtitle')} and wasn't convinced" if refused else "Nothing fits without doubt" if not title.note or title.note.startswith("Found something") else title.note
+        return f"The LLM checked {amount(refused, 'subtitle')} and wasn't convinced" if refused else "Nothing fits without doubt" if not title.note or title.note.startswith("Found something") else title.note
 
     def inspect(self, title, ident, path):
-        """Have the AI compare lines of one download with what is said in one video, and remember the outcome."""
+        """Have the LLM compare lines of one download with what is said in one video, and remember the outcome."""
         heard = []
         answers, name, episode = [], f"the film {title.name}" if title.season < 0 else f"the series {title.name}", episode_of(path.rsplit("/", 1)[-1])
         name += f" ({title.year})" if title.year else ""
@@ -1588,7 +1590,7 @@ class App:
         result = json.loads(self.store.one("SELECT results FROM candidates WHERE id = ?", ident)[0]).get(path, {})
         self.looks_at(path)
         for turn in range(REVIEWS):
-            self.say(f"the AI reads {short(path)}")
+            self.say(f"the LLM reads {short(path)}")
             views = [self.preview(ident, path, 2 * turn + more) for more in (0, 1)]
             view, lines = views[0], telling([line for one in views for line in one["lines"] if not CREDIT.fullmatch((line["chinese"] or "").strip())], bool(views[0]["source"]))
             if not lines:
@@ -1610,7 +1612,7 @@ class App:
         return results[path]
 
     def take_back(self, server, path, placed):
-        """The user doesn't want a download that was added. The AI must not add it once more."""
+        """The user doesn't want a download that was added. The LLM must not add it once more."""
         answer = self.ask(server, "remove", path, placed=placed)
         if answer.get("cleaned"):  # the same subtitle as before, only with its marks again
             self.tell(server, path)
@@ -1655,7 +1657,7 @@ class App:
                 with open(os.path.join(self.files, digest), "wb") as f:
                     f.write(data)
                 moved = (", timing corrected" if self.shift_words([result]) else "") + ("" if self.usable(result) else ", used anyway") + (
-                    ", checked by the AI" if (result.get("review") or {}).get("ok") else "") + (", some mainland wording" if (result.get("review") or {}).get("mainland") or any("mainland" in remark for remark in result["remarks"]) else "")
+                    ", checked by the LLM" if (result.get("review") or {}).get("ok") else "") + (", some mainland wording" if (result.get("review") or {}).get("mainland") or any("mainland" in remark for remark in result["remarks"]) else "")
                 self.note(ident, path, used=True)
                 command = self.send(title.server, "add", path, file=digest, sha256=digest, type="sup" if result["kind"] == "sup" else "srt",
                                     replace=wanted[path].zh == "file", about={"from": about["heading"] + moved})
@@ -2034,7 +2036,7 @@ class App:
         if gap:
             words.append(f"no Chinese between {clock(gap[0])} and {clock(gap[1])}")
         if review:
-            words.append(f"the AI {'agrees' if review['ok'] else 'isn\'t sure' if review.get('unsure') else 'says no'}: {review['why']}")
+            words.append(f"the LLM {'agrees' if review['ok'] else 'isn\'t sure' if review.get('unsure') else 'says no'}: {review['why']}")
         remark = next((remark for remark in result["remarks"] if "mainland" in remark), "")
         if remark or review.get("mainland"):
             words.append(remark or f"some mainland wording: {'、'.join(review['mainland'][:4])}")
@@ -2080,9 +2082,9 @@ class App:
                 lines.append(f"{amount(sum(bool(r['missing']) for r in good), 'episode')} with a part that has no Chinese")
         reviews = [r["review"] for r in results.values() if r.get("review")]
         if len(reviews) == 1:
-            lines.append(f"The AI {'agrees' if reviews[0]['ok'] else 'is not convinced'}: {reviews[0]['why']}")
+            lines.append(f"The LLM {'agrees' if reviews[0]['ok'] else 'is not convinced'}: {reviews[0]['why']}")
         elif reviews:
-            lines.append(f"The AI agrees for {sum(r['ok'] for r in reviews)} of {len(reviews)} episodes")
+            lines.append(f"The LLM agrees for {sum(r['ok'] for r in reviews)} of {len(reviews)} episodes")
         for remark in sorted({x for r in good for x in r["remarks"]})[:2]:
             lines.append(remark[:1].upper() + remark[1:])
         place = {"r3sub": "r3sub", "upload": "your file", "own": "already next to the video"}[source]
