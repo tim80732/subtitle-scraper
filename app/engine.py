@@ -580,7 +580,8 @@ class Engine:
 
     def listened(self, full, lines, rough=0.0):
         """What the voices of a video say about these lines. See lead.py."""
-        return judge(full, lines, self.staged("listen", PIECES), rough, self.staged("all"), os.path.relpath(full, self.media).startswith("tv"))
+        series = os.path.relpath(full, self.media).startswith("tv")
+        return judge(full, lines, self.staged("listen", PIECES), rough, self.staged("all"), series, reference(full, None) if series else None)
 
     @staticmethod
     def file_of(folder, name):

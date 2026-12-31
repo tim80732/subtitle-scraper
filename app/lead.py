@@ -4,12 +4,14 @@ On Blu-rays the lines appear 0 to 0.22 s before somebody starts talking. So a su
 and any other is moved as a whole. Only lines after a silence are used, because nothing else tells when a line should start: averaged over
 many of them, the voices begin at one clear moment, while music and noise cancel out.
 
-For a film, a few short pieces of the sound are enough. If they don't agree with each other, and for every episode, all of it is listened
-to: the subtitle may be for a version with other breaks for adverts, or another speed, and that is for the user to decide.
+A few short pieces of the sound are enough for that. Whether the breaks for adverts are the same, as they may not be in a series, shows the
+subtitle inside the video: it is made for exactly this version, even if all of it is a little early. Only if that leaves a doubt, or the pieces
+don't agree with each other, all of the sound is listened to. Other breaks or another speed are for the user to decide.
 """
 import numpy
 
 from reference import from_sound, loudness
+from timing import compare_lines
 from voices import RATE, Change, after_pause, fit, unpack
 
 EARLIEST, LATEST = 0.25, 0.0  # seconds before the voice between which a line should appear
@@ -21,6 +23,7 @@ AROUND = 2         # seconds that are looked at before and after the start of a 
 FEWEST = 20        # lines that are needed to say anything
 EXACT = 0.06       # how far the result may vary when other lines are picked
 CLEAR = 0.5        # how clearly the voices of each piece have to begin at the same moment as in the others. Right ones reach 0.6 to 3, others mostly 0.3
+GROUP = 12         # lines that are compared together with the subtitle inside the video
 DRIFT = 1.0        # seconds from start to end that count as another speed. Real ones are 7 s or more in a film; less is only how two translators work
 SAME = 0.25        # parts whose difference is smaller than this are one
 
@@ -110,6 +113,26 @@ def agree(pieces, lead):
     return True
 
 
+def same_breaks(inside, lines):
+    """Whether a subtitle has its breaks for adverts where the one inside the video has them. inside: what reference.reference() returned.
+
+    First roughly, then by groups of lines after a pause: do they start with those inside at the same shift as all the others?"""
+    found = compare_lines(inside, lines)
+    if found["verdict"] != "fits" or found["uneven"] or any(part["state"] == "shift" for part in found["parts"]):
+        return False
+    theirs, ours = after_pause(inside["lines"]), after_pause(lines) * found["speed"] + found["shift"]
+    if len(theirs) < 2 or len(ours) < GROUP:
+        return False
+    shifts = numpy.arange(-12, 12.01, 0.05)
+    for start in [*range(0, len(ours) - GROUP, GROUP), len(ours) - GROUP]:
+        times = ours[start:start + GROUP] + shifts[:, None]
+        after = numpy.clip(numpy.searchsorted(theirs, times), 1, len(theirs) - 1)
+        near = numpy.clip(1 - numpy.minimum(abs(theirs[after] - times), abs(theirs[after - 1] - times)) / 0.2, 0, 1).sum(1)
+        if near.max() - near[abs(shifts) <= 0.3].max() >= 0.15 * GROUP and abs(shifts[near.argmax()]) > 0.35:
+            return False
+    return True
+
+
 def fine(lead):
     return LATEST - SPARE <= lead <= EARLIEST + SPARE
 
@@ -121,15 +144,16 @@ def simple(lead):
     return {"state": "off" if shift else "ok", "lead": lead, "change": {"speed": 1.0, "shift": shift, "jumps": []}}
 
 
-def judge(path, lines, run, rough=0.0, run_all=None, series=False):
+def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
     """What the voices say about the timing of a subtitle. run and run_all: see reference.reference(), for the pieces and for all of the sound.
 
     rough: seconds by which it has to be moved to come near the voices, if that is known.
+    series: it may have breaks for adverts. inside: the subtitle inside the video, which shows them. Without one, all of the sound has to.
     state: ok, off (move all of it by change), breaks or speed (change has what each part needs), unsure.
     """
     lines = sorted((line for line in lines if line[1] > line[0]), key=lambda line: line[0])
     starts = firsts(lines) + rough
-    if len(starts) >= FEWEST and not series:
+    if len(starts) >= FEWEST and (not series or inside and inside["kind"] == "lines" and same_breaks(inside, lines)):
         found, pieces, more = [], [], after_pause(lines, 0.7) + rough  # one piece has few lines after a silence, so shorter pauses count there
         for begin in spots(starts):
             voice = numpy.log10(loudness(path, run, max(0, begin), LONG)[:, 0] + 30)

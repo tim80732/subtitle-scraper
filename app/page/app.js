@@ -776,7 +776,7 @@ function searchField(key, label, placeholder) {
 const chevron = () => el('i', { className: 'tip' });
 // --- the timing of what is there --------------------------------------------------------------
 const CHECKING = ['Read', 'Listen', 'Completed'], CHECK_STAGES = { read: 0, listen: 1, all: 1 };
-const checkWords = now => (now.state === 'done' ? 'Checked' : now.paused ? 'Reading videos is paused' : now.stage === 'all' ? `Listening to the voices, ${Math.round(now.percent)}%` : now.stage === 'listen' ? 'Listening to a few short pieces' : 'Reading the subtitle');
+const checkWords = now => (now.state === 'done' ? 'Checked' : now.paused ? 'Reading videos is paused' : now.stage === 'all' ? `Listening to all of it, ${Math.round(now.percent)}%` : now.stage === 'listen' ? 'Listening to a few short pieces' : 'Reading the subtitle');
 
 function checkJob(now) {
   const stop = () => button('Stop', does(async () => { await call('api/timing/stop', {}); return 'Stopped. What was found so far stays'; }), { key: 'stopcheck', className: 'same' });
