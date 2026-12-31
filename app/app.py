@@ -2506,7 +2506,7 @@ class App:
         """{title: {path: what isn't right about a video, in words}} with an empty list for a clean one. Tracks that could go are no trouble."""
         sounds, found = self.sounds(), collections.defaultdict(dict)
         off = {path: f"Out of sync, {shift:.1f} s {way}" if state == "off" else f"Built-in Chinese is {shift:.1f} s {way}" if state == "inside" else WAITS[state] for path, state, shift, way in
-               self.store.read(f"SELECT path, state, off, way FROM checks WHERE state IN ('off', {','.join('?' * len(WAITS))})", *WAITS)}
+               self.store.read(f"SELECT c.path, c.state, c.off, c.way FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path JOIN titles t ON t.id = v.title WHERE t.state != 'skipped' AND c.state IN ('off', {','.join('?' * len(WAITS))})", *WAITS)}
         for ident, path, stamp, zh, problem in self.store.read("SELECT title, path, stamp, zh, problem FROM videos WHERE ? IS NULL OR title = ? ORDER BY path", title, title):
             found[ident][path] = [f"Can't be read: {problem}"] if not stamp else list(filter(None, (
                 path in sounds and f"{sounds[path][0]} is set as default", "No Chinese subtitle" if zh == "" else problem or zh == "check" and "Not clear which Chinese it is", zh == "file" and off.get(path))))
