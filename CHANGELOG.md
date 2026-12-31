@@ -15,6 +15,7 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
 - **Overview** counts what is clean instead of what has Chinese, and Last finished has subtitles and timing too, not only trimming.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
 - Under All, extra tracks are kept until you untick them, except where players start with a dub. In the group Extra tracks they are unticked already.
+- A subtitle that is 0.1 s off is corrected as well, if the one inside the video shows it clearly. Before, it had to be 0.75 s. What was only checked by the voices says so.
 - What was called "AI" is now called "LLM", to tell it from your agent. Only the name changed.
 - An odd answer from Plex or Jellyfin about who is watching no longer keeps videos from being trimmed.
 

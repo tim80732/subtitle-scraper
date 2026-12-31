@@ -2321,7 +2321,7 @@ class App:
             told = message if message["ok"] else {"state": "failed", "why": message["text"]}
             listed_ = self.store.one("SELECT lib FROM checks WHERE server = ? AND path = ?", server, path)  # one from the list of the library stays there
             self.store.write("INSERT OR REPLACE INTO checks(server, path, at, state, off, way, body, file, lib) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", server, path, time.time(), told["state"], told.get("off", 0), told.get("way", ""),
-                             json.dumps({name: told[name] for name in ("change", "english", "file", "why") if name in told}), told.get("file", ""), max(row[0], listed_[0] if listed_ else 0))
+                             json.dumps({name: told[name] for name in ("change", "english", "file", "why", "by") if name in told}), told.get("file", ""), max(row[0], listed_[0] if listed_ else 0))
         if row[0]:
             sweep = self.store.setting("sweep", {})
             self.store.set("sweep", {**sweep, "done": sweep.get("done", 0) + 1})
@@ -2402,15 +2402,16 @@ class App:
 
     def checked(self, title=None):
         """({path: what the last check found}, a function that tells it in words) for the Chinese files of a title or the whole library."""
-        checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "why": json.loads(body).get("why", "")} for path, state, off, way, lib, at, body in
+        checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "why": json.loads(body).get("why", ""), "by": json.loads(body).get("by", "")} for path, state, off, way, lib, at, body in
                   self.store.read("SELECT c.path, c.state, c.off, c.way, c.lib, c.at, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.zh = 'file' AND (? IS NULL OR v.title = ?)", title, title)}
         waiting = {path: "now" if since else "waiting" if first else "" for path, since, first in self.store.read("SELECT path, since, first FROM checking")}
 
         def told(path):
             found = checks.get(path, {})
             state = waiting.get(path) or found.get("state", "")
-            text = {"off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": f"Fixed, was {found.get('off', 0):.1f} s {found.get('way')}", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
-            return {"path": path, "name": self.spot(path), "state": state, "words": text.get("off" if state == "slight" else state, "")}
+            heard = state == "ok" and found.get("by") == "voices"
+            text = {"ok": "In sync by the voices, within about 0.4 s" if heard else "", "off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": f"Fixed, was {found.get('off', 0):.1f} s {found.get('way')}", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
+            return {"path": path, "name": self.spot(path), "state": state, "words": text.get("off" if state == "slight" else state, ""), "heard": heard}
         return checks, told
 
     # --- the library page -----------------------------------------------------------------------

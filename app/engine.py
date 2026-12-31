@@ -27,7 +27,7 @@ from mkv import Mkv, NotIndexed
 from reference import excerpt, from_file, from_sound, glimpses, heard, lines_by_index, list_tracks, moved, pictures, probe, reference, side_by_side, subtitles, trusted
 from store import Store
 from subs import decode, marked, parse, rewrite, write_srt
-from timing import compare, correction, trouble
+from timing import compare, correction, together, trouble
 from tracks import PICTURE, TEXT, classify, pick, script_of
 from voices import FEWEST, OUT, Change, fit
 
@@ -45,7 +45,8 @@ SCAN_AT = "05:20"
 QUIET = 120             # seconds that a video must have been left alone before its label is changed, because it may still be copied
 TORRENTS = 1800         # seconds between looks whether a torrent still uses a video
 KEPT = 30 * 86400       # seconds that a subtitle which was replaced stays in the backups
-SLIGHT = 0.4            # seconds that a subtitle may be off before the page mentions it at all
+SLIGHT = 0.4            # seconds that a subtitle may be off before the page mentions it at all, as the voices don't tell it any closer
+NEAR, STEADY = 0.1, 0.8  # it may be off less if this share of its lines has the same offset to the subtitle inside the video
 TURNS, PICTURES = 3, 8  # how often the LLM gets other lines of a track when it isn't sure, and how many each time
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos(path TEXT PRIMARY KEY, stamp TEXT, tracks TEXT, known TEXT, tried TEXT, pair TEXT, problem TEXT);
@@ -554,13 +555,18 @@ class Engine:
         change = self.change_of(relative, row["stamp"])
         own = beside["en"] and any(t["codec"] in TEXT and not t["forced"] and classify(t["language"], t["title"]) == "en" for t in tracks)
         inside, found, english = reference(full, None, os.path.join(folder, beside["en"][0]) if own and not change else None), None, None
+        steady, rough = False, None  # rough: how far it is off by lines that don't go together well
         if inside:
             self.stage_is("compare")
             inside = moved(inside, change) if change else inside
             if change or self.trust(relative, row["stamp"], inside, full, self.staged("compare", 3)) is not False:
                 result = compare(inside, lines, False)
+                close = {"speed": result["speed"], "shift": result["shift"], "jumps": []}
                 if result["verdict"] == "fits" and not result.get("uneven"):
-                    found = {"speed": result["speed"], "shift": result["shift"], "jumps": []}
+                    found, steady = close, not change and together(inside, lines, close) >= STEADY
+                elif result["verdict"] == "fits" and not change:
+                    rough = Change(close).largest(lines[-1][1])
+        by = "voices" if change or not found else "inside"
         if not found:
             self.stage_is("listen")
             try:
@@ -579,9 +585,12 @@ class Engine:
         if not found:
             return {"state": "unsure", "file": digest}
         end, found = lines[-1][1], {name: found[name] for name in ("speed", "shift", "jumps")}
-        off, steady = Change(found).largest(end), not found["jumps"] and abs(found["speed"] - 1) * end < 0.3
-        return {"state": "off" if off > OUT else "slight" if off >= SLIGHT else "ok", "off": round(off, 2), "way": "off" if not steady else "early" if found["shift"] > 0 else "late",
-                "change": found, "english": english, "file": digest}
+        off, same = round(Change(found).largest(end), 2), not found["jumps"] and abs(found["speed"] - 1) * end < 0.3
+        state = "off" if off > OUT or steady and off >= NEAR else "slight" if off >= SLIGHT else "ok"
+        if state == "slight" and rough is not None and rough < SLIGHT and not found["jumps"]:
+            state = "ok"  # the lines inside the video say that it is right, and the voices aren't exact enough to say otherwise
+        return {"state": state, "off": off, "way": "off" if not same else "early" if found["shift"] > 0 else "late",
+                "change": found, "english": english, "file": digest, "by": by}
 
     @staticmethod
     def file_of(folder, name):

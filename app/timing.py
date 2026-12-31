@@ -37,6 +37,16 @@ def after_pause(lines):
     return found
 
 
+def together(reference, lines, change):
+    """The share of lines that start with a built-in one once this change is made. Low if somebody else decided when lines start: then a small offset is only an average, and moving all of them helps some and harms others."""
+    starts = numpy.array([start for start, *_ in lines]) * change["speed"] + change["shift"]
+    said = numpy.sort(numpy.array([line[0] for line in reference["lines"]]))
+    after = numpy.clip(numpy.searchsorted(said, starts), 1, len(said) - 1)
+    off = numpy.minimum(abs(said[after] - starts), abs(said[after - 1] - starts))
+    off = off[off <= 0.6]
+    return float(numpy.mean(off <= 0.05)) if len(off) >= 40 else 0.0
+
+
 def slide(fixed, moving, farthest):
     """How well moving fits fixed at every shift from -farthest to +farthest steps (as standard scores)."""
     size = 1
