@@ -172,11 +172,18 @@ function light() {
   node.scrollIntoView({ block: 'center' });
 }
 
+let listed = '';
 function draw(nodes) {  // the list of titles stays where it was scrolled to
   const at = [...page.querySelectorAll('.picks')].map(list => list.scrollTop)[0] || 0;
   fill(page, nodes);
   const list = page.querySelector('.picks');
-  if (list) list.scrollTop = at;
+  if (!list) return;
+  list.scrollTop = at;
+  const now = list.querySelector('[aria-current]');
+  if (!now || location.hash === listed) return;
+  listed = location.hash;  // one that was opened from somewhere else is brought into view, once
+  const box = list.getBoundingClientRect(), one = now.getBoundingClientRect();
+  if (one.top < box.top || one.bottom > box.bottom) list.scrollTop += one.top - box.top - (box.height - one.height) / 2;
 }
 
 // A field that is being typed in must not be moved, not even for a moment, or a phone would close its keyboard. hold() puts
@@ -964,7 +971,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
   // 3. timing
   const states = files.map(one => one.timing.state), count = (...names) => states.filter(state => names.includes(state)).length, off = count('off'), good = count('ok', 'slight', 'fixed');
-  const timeWords = !files.length ? (missing ? 'Done with the search' : 'The Chinese is inside the video') : count('now', 'waiting') ? 'Checking' : off ? (files.length > 1 ? `${off} out of sync` : `Out of sync, ${files[0].timing.words}`) : files.length === 1 && files[0].timing.words ? files[0].timing.words + (states[0] === 'slight' ? ', hard to notice' : '') : good === files.length ? (count('slight') ? `In sync, ${count('slight')} slightly off` : 'In sync') : good ? `${good} of ${files.length} checked` : 'Not checked yet';
+  const timeWords = !files.length ? (missing ? 'Done with the search' : 'The Chinese is inside the video') : count('now', 'waiting') ? 'Checking' : off ? (files.length > 1 ? `${off} out of sync` : `Out of sync, ${files[0].timing.words}`) : files.length === 1 && files[0].timing.words ? files[0].timing.words + (states[0] === 'slight' ? ', hard to notice' : '') : good === files.length ? (count('slight') ? `In sync, ${count('slight')} slightly off` : 'In sync') : good ? `${good} of ${files.length} checked` : 'No known problem, not checked yet';
   const by = number => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => set({ shift: Math.max(-600, Math.min(600, Math.round((wish.shift + number) * 10) / 10)), fix: false, find: false }), { key: 'by' + number, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
   const mover = files.length > 0 && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Or move it yourself'), by(-1), by(-0.1), el('span', { className: 'much', role: 'status' }, delayWords(wish.shift)), by(0.1), by(1));
   // and the button that does it
@@ -983,7 +990,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   if (only) return [el('div', { className: 'card steps3' }, el('div', { className: 'step' }, el('div', { className: 'grow' }, 'Find subtitle', el('div', { className: 'sub am' }, findWords))), byHand), foot];
   return [el('div', { className: 'card steps3' }, trimRow, open && title.tracks && tracks.list,
     tick('Find subtitle', findWords, missing > 0 && !busy && !title.skipped, 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand,
-    tick('Fix timing', timeWords, off > 0, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
+    tick('Fix timing automatically', timeWords, off > 0, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
 }
 
 // The tracks of a title: the list with its ticks, and what goes if the user starts now. extra: what isn't needed is unticked already

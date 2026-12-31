@@ -52,13 +52,13 @@ What is ticked is kept. Subtitles in files next to the video are listed as Exter
 
 Works for every title. If it has Chinese already, that stays until you choose another one.
 
-### Fix timing
+### Fix timing automatically
 
 What is clearly off is corrected right away, also with **Check all timing** for the whole library. Every correction can be undone in History.
 
 - **How:** the subtitle inside the video comes first, if it is in step with the voices itself. If there is none, or it leaves a doubt, the app listens to the whole video. An episode takes up to a minute, a large 4K film several.
 - The Chinese file is moved to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too.
-- Less than 0.4 s is in sync. Up to 0.75 s is hard to notice, so a check only says so; tick Fix timing once more to correct that as well.
+- Less than 0.4 s is in sync. Up to 0.75 s is hard to notice, so a check only says so; tick it once more to correct that as well.
 - Checking the whole library once more only looks at files that changed.
 - **Or move it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
 
