@@ -1,5 +1,5 @@
 # Pushing a tag like v1.0.0 builds the Docker image and pushes it to
-# ghcr.io/tim80732/subtitle-scraper (:1.0.0 and :latest), and makes a release page.
+# ghcr.io/tim80732/zhanter (:1.0.0 and :latest), and makes a release page.
 name: release
 
 on:
@@ -35,10 +35,10 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/tim80732/subtitle-scraper:${{ env.VERSION }}
-            ghcr.io/tim80732/subtitle-scraper:latest
+            ghcr.io/tim80732/zhanter:${{ env.VERSION }}
+            ghcr.io/tim80732/zhanter:latest
           labels: |
-            org.opencontainers.image.source=https://github.com/tim80732/subtitle-scraper
+            org.opencontainers.image.source=https://github.com/tim80732/zhanter
             org.opencontainers.image.description=Keeps one Traditional Chinese and one English subtitle next to every film and episode, with the timing checked against the video. Built with AI (Claude).
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ env.VERSION }}

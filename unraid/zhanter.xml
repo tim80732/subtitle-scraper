@@ -1,19 +1,19 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>Subtitle-Scraper</Name>
-  <Repository>ghcr.io/tim80732/subtitle-scraper:latest</Repository>
-  <Registry>https://github.com/tim80732/subtitle-scraper/pkgs/container/subtitle-scraper</Registry>
+  <Name>ZHanter</Name>
+  <Repository>ghcr.io/tim80732/zhanter:latest</Repository>
+  <Registry>https://github.com/tim80732/zhanter/pkgs/container/zhanter</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/tim80732/subtitle-scraper/issues</Support>
-  <Project>https://github.com/tim80732/subtitle-scraper</Project>
-  <Overview>Keeps one Traditional Chinese and one English subtitle next to every film and episode. Saves the built-in ones after each import, looks for missing Chinese on r3sub, checks the timing against the video, and lets your own AI, or you, decide about a download. Corrects unclear labels of Chinese tracks in the video; nothing else in a video is changed. The page has no login, so keep it inside your own network.</Overview>
+  <Support>https://github.com/tim80732/zhanter/issues</Support>
+  <Project>https://github.com/tim80732/zhanter</Project>
+  <Overview>Keeps one Traditional Chinese and one English subtitle next to every film and episode. Saves the built-in ones after each import, looks for missing Chinese on r3sub, checks the timing against the video, and lets your own LLM, or you, decide about a download. Corrects unclear labels of Chinese tracks in the video; nothing else in a video is changed. The page has no login, so keep it inside your own network.</Overview>
   <Category>Tools:Utilities MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:7790]/</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/tim80732/subtitle-scraper/main/unraid/subtitle-scraper.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/tim80732/subtitle-scraper/main/app/page/icon.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/tim80732/zhanter/main/unraid/zhanter.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/tim80732/zhanter/main/app/page/icon.png</Icon>
   <ExtraParams>--read-only --tmpfs /tmp:rw,size=512m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --memory 2g</ExtraParams>
   <PostArgs/>
   <CPUset/>
@@ -22,7 +22,7 @@
   <Requires>The app data folder must belong to nobody:users (99:100).</Requires>
   <Config Name="Web page port" Target="7790" Default="7790" Mode="tcp" Description="Port for the web page." Type="Port" Display="always" Required="true" Mask="false">7790</Config>
   <Config Name="Media" Target="/media" Default="" Mode="rw" Description="Folder that holds movies and tv. Subtitles are written next to the videos. In a video itself only unclear Chinese track labels are changed." Type="Path" Display="always" Required="true" Mask="false"></Config>
-  <Config Name="App data" Target="/config" Default="/mnt/user/appdata/subtitle-scraper" Mode="rw" Description="Database, downloads, keys and backups of replaced subtitles. Must belong to nobody:users." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/subtitle-scraper</Config>
+  <Config Name="App data" Target="/config" Default="/mnt/user/appdata/zhanter" Mode="rw" Description="Database, downloads, keys and backups of replaced subtitles. Must belong to nobody:users." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/zhanter</Config>
   <Config Name="Name of this server" Target="SERVER" Default="" Mode="" Description="Shown on the web page" Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Address of this app" Target="ADDRESS" Default="" Mode="" Description="Used in the link for Radarr and Sonarr, for example http://192.0.2.10:7790" Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Jellyfin address" Target="JELLYFIN" Default="" Mode="" Description="For example http://192.0.2.10:8096. Easier on the Settings page, together with the API key. What is saved there counts for more" Type="Variable" Display="always" Required="false" Mask="false"></Config>

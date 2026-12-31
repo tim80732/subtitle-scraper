@@ -102,7 +102,7 @@ flowchart TD
 
 ## Library
 
-Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. Titles with an issue come first. If a subtitle has adverts or the name of whoever made it inside, there is a fourth step, **Clean up**, that shows the lines, each with a tick, and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
+Pick a title on the left. For a season you can press one or more episodes, and everything below is then only for those; green ones are clean, yellow ones aren't, and it says why. Under **All**, tick what you want and press Start. The other lists only show what they are for, and **More tools** opens the same title under All. Titles with an issue come first. On a phone, a title opens right in the list.
 
 ### To do
 
@@ -125,9 +125,13 @@ What is ticked is kept. Subtitles in files next to the video are listed as Exter
 - **Subtitles:** English and Traditional Chinese stay. English with sound descriptions is extra if there is ordinary English as well, and so are tracks that only have the foreign-language parts. A track without a label stays. The others are hidden until you ask for them, and you can keep any of them.
 - **How:** the app writes a new file next to the old one, compares the picture and every track that stays with the original, and only then replaces it. If anything differs, or there isn't room for a second copy, the original stays as it was. **What was removed can't be brought back.** A torrent that still uses the video keeps its own file.
 
-### Find subtitle
+### Find subtitle, or Subtitle found
 
-Works for every title. If it has Chinese already, that stays until you choose another one.
+It says which languages there are. Below it stands what you can do, one at a time:
+
+- **Clean up**, if there are adverts or the name of whoever made the subtitle inside. It shows the lines, each with a tick, and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
+- **Search again**. If there is Chinese already, that stays until you choose another one.
+- **Upload to replace**. Drop a file, or several for a season, and press Start. If a file fits it takes the place of the old one right away, if it doesn't the old one stays, and if it isn't clear you have a look at it.
 
 ### Fix timing automatically
 
@@ -151,15 +155,17 @@ The media folder must hold `movies` and `tv`. The container runs as nobody:users
 
 ```sh
 mkdir -p /path/to/config && chown 99:100 /path/to/config
-docker run -d --name subtitle-scraper -p 7790:7790 \
+docker run -d --name zhanter -p 7790:7790 \
   --read-only --tmpfs /tmp:rw,size=512m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --memory 2g \
   -e TZ=Asia/Taipei \
   -v /path/to/config:/config \
   -v /path/to/media:/media \
-  ghcr.io/tim80732/subtitle-scraper:latest
+  ghcr.io/tim80732/zhanter:latest
 ```
 
-On Unraid, use the template in [`unraid/`](unraid/subtitle-scraper.xml). With several servers, run one container on each: every one works on its own disks and has its own page and settings.
+If you had it as Subtitle Scraper, stop that container and give the new one the same config folder.
+
+On Unraid, use the template in [`unraid/`](unraid/zhanter.xml). With several servers, run one container on each: every one works on its own disks and has its own page and settings.
 
 All settings are optional:
 

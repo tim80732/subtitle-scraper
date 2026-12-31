@@ -1,11 +1,12 @@
 # Changelog
 
-What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scraper`; release pages are on the
-[Releases page](https://github.com/tim80732/subtitle-scraper/releases).
+What changed in each release. The Docker image is `ghcr.io/tim80732/zhanter`; release pages are on the
+[Releases page](https://github.com/tim80732/zhanter/releases).
 
-## 1.4.0, not released yet
+## 1.4.0 — 2027-01-01
 
-- **A new name: ZHanter**, from zh-Hant, the code for Traditional Chinese, and hunter. Before, it was called Subtitle Scraper. Settings and history stay.
+- **A new name: ZHanter**, from zh-Hant, the code for Traditional Chinese, and hunter. Before, it was called Subtitle Scraper.
+  The image has a new name too, `ghcr.io/tim80732/zhanter`, and the old one gets no more updates. To move, start the new image with the same config folder: settings and history stay.
 - **Library** takes the place of To do and Tools: what runs now and every title on the left, and for the chosen one its episodes and, under All, three steps with one
   Start button: trim tracks, find a subtitle, fix the timing. Green episodes are clean, yellow ones aren't, and it says why.
 - On a phone, a title opens right in the list, and closes when you press it again or go back.
