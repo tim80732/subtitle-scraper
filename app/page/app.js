@@ -233,13 +233,34 @@ function light() {
   node.scrollIntoView({ block: 'center' });
 }
 
-let listed = '';
+let listed = '', tapped = null, fromList = false;
+// In a narrow window a title opens in the list itself. Going back closes it, however many were opened one after the other
+function unfold(event, link, isOpen) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  const node = event.currentTarget;
+  tapped = { key: node.dataset.key, top: node.getBoundingClientRect().top };
+  if (isOpen && fromList) { fromList = false; history.back(); }
+  else if (isOpen) location.replace(link);
+  else if (node.parentNode.querySelector('.unfolded')) location.replace(link);
+  else { fromList = true; location.hash = link; }
+}
 function draw(nodes) {  // the list of titles stays where it was scrolled to
   const at = [...page.querySelectorAll('.picks')].map(list => list.scrollTop)[0] || 0;
   fill(page, nodes);
   const list = page.querySelector('.picks');
   if (!list) return;
   list.scrollTop = at;
+  if (!wide.matches) {  // the row that was pressed stays where it was, although another one closed above it
+    const row = list.querySelector('.unfolded'), old = tapped;
+    tapped = null;
+    if (old) {
+      const same = [...list.children].find(node => node.dataset.key === old.key);
+      if (same) scrollBy(0, same.getBoundingClientRect().top - old.top);
+    } else if (row && location.hash !== listed) scrollTo(0, row.getBoundingClientRect().top + scrollY - document.querySelector('header').offsetHeight - 8);
+    listed = location.hash;
+    return;
+  }
   const now = list.querySelector('[aria-current]');
   if (!now || location.hash === listed) return;
   listed = location.hash;  // one that was opened from somewhere else is brought into view, once
@@ -288,6 +309,7 @@ function open() {
   const near = name === 'library' && here !== null && first(here) === 'library';  // only another title or tab, so the page stays
   if (inside(now) && here !== null && !inside(here)) back = { hash: here || '#/', y: scrollY };
   restore = here !== null && inside(here) && now === back.hash ? back.y : 0;
+  const before = here || '';
   here = now;
   if (now !== '#/history') allChanges();
   let tab = inside(now) ? first(back.hash) || 'home' : name;
@@ -297,7 +319,9 @@ function open() {
     else link.removeAttribute('aria-current');
   }
   if (near) {
-    if (!wide.matches) scrollTo(0, 0);
+    const other = now.split('/')[2] !== before.split('/')[2];  // another tab
+    if (!wide.matches && other) scrollTo(0, 0);
+    if (other || !now.split('/')[3]) fromList = false;
     refresh(true);
     return;
   }
@@ -867,14 +891,14 @@ async function loadShelf(tab, id) {
   const found = sorted(state);
   if (!isGroup(tab) && !['all', 'lost', 'skipped'].includes(tab)) [tab] = GROUPS.find(([key]) => key !== 'extra' && found.groups[key].length) || GROUPS[0];
   const whole = shelfList(tab, state, found, titles), words = shelfSearch.words().toLowerCase().split(/\s+/).filter(Boolean);
-  if (kept && (kept.tab !== tab || id && Number(id) !== kept.id)) kept = null;
+  if (kept && (kept.tab !== tab || (id ? Number(id) !== kept.id : !wide.matches))) kept = null;
   if (kept && kept.entry) {
     const there = whole.find(one => one.id === kept.id), one = there || { ...kept.entry };
     if (!there) whole.splice(Math.max(0, kept.at), 0, one);
     if (kept.done && !there) Object.assign(one, { about: kept.done, tone: 'gn' });
   }
   for (const one of whole) if (running.has(one.id)) Object.assign(one, { about: running.get(one.id), tone: 'bl' });
-  const list = whole.filter(one => words.every(word => `${one.name} ${one.about}`.toLowerCase().includes(word)));
+  const list = whole.filter(one => !wide.matches && id && one.id === Number(id) || words.every(word => `${one.name} ${one.about}`.toLowerCase().includes(word)));
   listNow = list;
   // one that is done leaves its list when another one is opened. Without a choice the first one is shown
   const asked = kept && kept.entry ? kept.id : whole.some(one => one.id === Number(id)) ? Number(id) : wide.matches && list.length ? list[0].id : -1;
@@ -914,15 +938,15 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
   const heads2 = el('div', { className: 'filter' }, TABS.map(([key, name]) => el('a', { href: shelfLink(key), key: 'tab' + key, ...((isGroup(tab) ? 'todo' : tab) === key ? { 'aria-current': 'true' } : {}) }, name, key !== 'all' && el('small', {}, String(key === 'todo' ? found.action : counts[key])))));
   const groups = isGroup(tab) && el('div', { className: 'groups' }, GROUPS.map(([key, name]) => el('a', { href: shelfLink(key), key: 'group' + key, className: !found.groups[key].length ? 'nil' : key === 'extra' ? 'calm' : '', ...(tab === key ? { 'aria-current': 'true' } : {}) }, name, el('b', {}, String(found.groups[key].length)))));
   const right = asked === 0 ? el('section', { className: 'one' }, el('h2', {}, 'Library'), drawWrongs(state, 0)) : title ? drawOne(title, tab, state, found) : !list.length ? null : wide.matches && el('section', { className: 'one' }, sub('That title is gone.'));
-  if (single) return [el('a', { className: 'button back', href: shelfLink(tab), key: 'back' }, `← ${(GROUPS.concat(TABS).find(([key]) => key === tab))[1]}`), right];
   const none = narrowed ? 'No title like that.' : { all: 'Nothing in your library yet.', lost: 'Nothing here.', skipped: 'Nothing here. Titles you skip are not searched or counted any more.' }[tab] || 'Nothing to do here.';
   const files = drawFiles(state, found), planned = tab === 'extra' && drawPlanned(state.trims);
   return [heads2, !wide.matches && groups, el('div', { className: 'shelf' }, el('section', { className: 'shelfleft' }, el('h3', { className: 'first' }, 'Progress'), nowBox, !wide.matches && planned, el('div', { className: 'head' }, el('h3', {}, amount(list.length, 'title')), forAll(tab, state, found, list)), el('div', { className: 'seekers' }, hold(shelfSearch.box),
     ),
-  el('div', { className: list.length > 1 ? 'titlebox many' : 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), onclick: event => {
+  el('div', { className: list.length > 1 ? 'titlebox many' : 'titlebox' }, el('div', { className: 'picks' }, list.length ? list.map(one => [el('a', { href: shelfLink(tab, one.id || '0'), key: 'pick' + one.id, ...(one.id === asked && wide.matches ? { 'aria-current': 'true' } : {}), ...(wide.matches ? {} : { className: single && one.id === asked ? 'unfolded' : '', 'aria-expanded': String(single && one.id === asked) }), onclick: event => {
+    if (!wide.matches) { unfold(event, single && one.id === asked ? shelfLink(tab) : shelfLink(tab, one.id || '0'), single && one.id === asked); return; }
     for (const other of event.currentTarget.parentNode.children) other.removeAttribute('aria-current');
     event.currentTarget.setAttribute('aria-current', 'true');
-  } }, el('div', {}, one.name, el('div', { className: `sub ${one.tone || (one.warn ? 'am' : '')}` }, one.about)), el('i', {}))) : el('div', { className: 'sub none' }, none))),
+  } }, el('div', {}, one.name, el('div', { className: `sub ${one.tone || (one.warn ? 'am' : '')}` }, one.about)), el('i', {})), single && one.id === asked && el('div', { className: 'inlist' }, right)]) : el('div', { className: 'sub none' }, none))),
   el('div', { className: 'anyfile' }, dropBox('Drop files here, or click to choose', ['The app finds out which title each file is for', FILES], dropAll, true)), files), wide.matches && el('div', { className: 'shelfright' }, groups, right, planned))];
 }
 
