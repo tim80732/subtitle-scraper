@@ -160,11 +160,12 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
     """What the voices say about the timing of a subtitle. run and run_all: see reference.reference(), for the pieces and for all of the sound.
 
     rough: seconds by which it has to be moved to come near the voices, if that is known.
-    series: it may have breaks for adverts. inside: the subtitle inside the video, which shows them. Without one, all of the sound has to.
+    series: it may have breaks for adverts. inside(): the subtitle inside the video, which shows them, or None. Without one, all of the sound has to.
     state: ok, off (move all of it by change), speed (made for another frame rate, change corrects that), breaks (change has what each part needs), unsure.
     """
     lines = sorted((line for line in lines if line[1] > line[0]), key=lambda line: line[0])
-    starts, told_same = firsts(lines) + rough, bool(series and inside and inside["kind"] == "lines" and same_breaks(inside, lines))
+    starts, known = firsts(lines) + rough, inside() if series and inside else None
+    told_same = bool(known and known["kind"] == "lines" and same_breaks(known, lines))
     if len(starts) >= FEWEST and (told_same or not series):
         found, pieces, more = [], [], after_pause(lines, 0.7) + rough  # one piece has few lines after a silence, so shorter pauses count there
         for begin in spots(starts):
@@ -176,9 +177,11 @@ def judge(path, lines, run, rough=0.0, run_all=None, series=False, inside=None):
             return simple(rough + lead)
     sound = from_sound(path, run_all or run)
     found = whole(sound, lines)
-    if found["state"] == "breaks" and told_same and not confirmed(inside, lines, found["change"]):
-        lead = told(around(unpack(sound["voice"]), firsts(lines)))
-        found = {"state": "unsure"} if lead is None else simple(lead)
+    if found["state"] == "breaks" and (told_same or not series):  # a film has no breaks for adverts, so they are rather a mistake
+        known = known or inside and inside()  # for a film only now, as reading it takes a while
+        if known and known["kind"] == "lines" and not confirmed(known, lines, found["change"]):
+            lead = told(around(unpack(sound["voice"]), firsts(lines)))
+            found = {"state": "unsure"} if lead is None else simple(lead)
     return found
 
 
