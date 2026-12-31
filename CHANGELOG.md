@@ -13,9 +13,13 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/subtitle-scr
   Extra tracks isn't counted, because they do no harm.
 - **Your own agent**: a link for a manual download can be sent to it with one press, with a prompt that you write yourself. A bar under the link shows how far it is, and the same episode can't be sent twice.
 - **Overview** counts what is clean instead of what has Chinese, and Last finished has subtitles and timing too, not only trimming.
+- **Timing follows one simple rule**: a subtitle whose lines appear 0 to 0.25 s before the voices, as on Blu-rays, is never touched, and one that is clearly outside is moved as a whole.
+  Only the voices count, after a silence. Before, a download was moved to go with the subtitle inside the video, which is often early itself, so that some good ones got worse.
+- **Different ad breaks, another speed and unclear timing** wait for you in To do. You see how far off each part is, can change it, and correct it with one press.
+- **Chinese that came with the video** is never moved by itself. Check all timing leaves it out.
 - After checking the timing of the whole library, what is off is corrected right away. Before, it waited for you. It can be undone in History.
+- The words below the three steps are green if all is well and yellow if something isn't.
 - Under All, extra tracks are kept until you untick them, except where players start with a dub. In the group Extra tracks they are unticked already.
-- A subtitle that is 0.1 s off is corrected as well, if the one inside the video shows it clearly. Before, it had to be 0.75 s. What was only checked by the voices says so.
 - What was called "AI" is now called "LLM", to tell it from your agent. Only the name changed.
 - An odd answer from Plex or Jellyfin about who is watching no longer keeps videos from being trimmed.
 

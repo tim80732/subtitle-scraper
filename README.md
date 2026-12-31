@@ -5,7 +5,7 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 > **Built by AI.** The code and docs in this repository were written by Claude (Anthropic's AI model), directed and tested by [@tim80732](https://github.com/tim80732). It's used on a real library, but review it yourself before trusting it with files you can't replace, and keep backups.
 
 - **After an import** it saves the built-in subtitles next to the video. The words decide which Chinese it is, not the label.
-- **When Chinese is missing** it searches r3sub by itself, for every title that was never searched for, again after 1, 3, 7 and 14 days for new imports, and once a month for everything that is still missing, compares the timing of what it finds with the video, corrects a shift or another speed, and lets an LLM compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an LLM, or if you prefer that in Settings, you choose yourself.
+- **When Chinese is missing** it searches r3sub by itself, for every title that was never searched for, again after 1, 3, 7 and 14 days for new imports, and once a month for everything that is still missing, compares the timing of what it finds with the video, corrects it if it is off, and lets an LLM compare its lines with the built-in subtitle. If timing and words both fit, it is used; if not, the next one is tried, and it searches again later. Without an LLM, or if you prefer that in Settings, you choose yourself.
 - **When a site only lets browsers download**, such as SubHD, you get a direct link to the best match for each title. Drop all your downloads in one box: the app finds out which title each file is for, by its name or by its timing, and does the rest.
 - **For a Blu-ray video** a Blu-ray subtitle comes first, unless its timing shows that it is for another version.
 - **To check a choice yourself**, the preview puts built-in lines next to the Chinese, with when each starts after the correction. It picks lines after a pause, because a new line then starts at the same moment in both languages. **All checks** lists every part that was compared. Every episode of a season pack is judged by itself, never by the rest of the pack, and can be used by itself, also if it doesn't seem to fit.
@@ -14,8 +14,8 @@ Keeps one Traditional Chinese (`.zh-TW`) and one English (`.en`) subtitle next t
 - **Library** has every title, and for each one the same three steps: trim tracks, find a subtitle, fix the timing. **To do** in it has what needs you, in six groups. See below.
 - **History** lists every subtitle that was added or cleaned up, every timing that was fixed and every label that was corrected, and can undo them. You can search it and pick one kind of change. It also lists what was trimmed, which can't be undone.
 - **What you handed in** is kept and tried again when a video is replaced by another version, or when a season arrives that a pack already has. **Uploaded subtitles** in History lists it with its size, and can delete it.
-- **When the breaks for adverts differ**, as they do between web services, it finds each break and moves what comes after it. For that it compares the lines with the voices in the video, in small groups from start to end, and only saves a subtitle by itself if they all match. It does this when the subtitle inside the video leaves a doubt or there is none, because it has to read the sound of the whole video.
-- **The English inside a video is checked first**, by listening to three short pieces, because a good download would be moved to fit it even if it is late itself. If it is out of step with the voices, they take its place, and the English file is corrected.
+- **When the breaks for adverts differ**, as they do between web services, it finds each break and how far off each part is. If nothing else fits as it is, it shows you that, and one press moves every part to its place. For that it compares the lines with the voices in the video, in small groups from start to end. It does this when the subtitle inside the video leaves a doubt or there is none, because it has to read the sound of the whole video.
+- **The English inside a video is checked first**, by listening to three short pieces, because a download is compared with it. If it is out of step with the voices, they take its place, and the English file is corrected.
 
 A label is a few bytes at the start of an `.mkv`. Changing it never touches picture, sound or subtitles, and the app compares the track list and index before and after. A label that already says which Chinese it is stays, even if it is wrong. A video that a torrent still uses (more than one hard link) waits until the torrent is gone. This can be switched off in Settings; then videos are only read.
 
@@ -31,7 +31,7 @@ Pick a title on the left. For a season you can press one or more episodes, and e
 
 | Group | What it has |
 |---|---|
-| Subtitle found | The app isn't sure and lets you decide, or you have to say which of several Traditional tracks is Taiwanese |
+| Subtitle found | The app isn't sure and lets you decide, also about timing that isn't off by the same everywhere, or you have to say which of several Traditional tracks is Taiwanese |
 | Manual download | Links that only a person may open, best first, and episodes to download again because another release of the season has Chinese inside. Drop the files there as they are |
 | Wrong sound | Players start with a dub. Fix all only makes the original sound the default and removes nothing |
 | Not searched | What was never searched for, if you switched that off in Settings, and built-in subtitles that aren't saved yet |
@@ -54,13 +54,15 @@ Works for every title. If it has Chinese already, that stays until you choose an
 
 ### Fix timing automatically
 
-What is clearly off is corrected right away, also with **Check all timing** for the whole library. Every correction can be undone in History.
+On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in that range is right, and **the app never touches it**. One that is clearly outside is moved as a whole, to 0.15 s before the voices. That goes for every download when it is added, and for what is there already if you tick this or press **Check all timing**. Every correction can be undone in History.
 
-- **How:** the subtitle inside the video comes first, if it is in step with the voices itself. If there is none, or it leaves a doubt, the app listens to the whole video. An episode takes up to a minute, a large 4K film several.
-- The Chinese file is moved to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too.
-- With a subtitle inside the video to compare with, 0.1 s is enough to be corrected, if nearly all lines have the same offset. If they don't, somebody else decided when lines start, and moving all of them would harm those that are right.
-- The voices only tell it within about 0.4 s, because nobody starts to talk as suddenly as a line appears. Up to 0.75 s the app only says so, and corrects it if you tick it once more.
-- Checking the whole library once more only looks at files that changed.
+- **How:** the app listens to an episode, or to ten pieces of a film, and only looks at lines that come after a silence, because nothing else tells when a line should start. Averaged over many lines, the voices begin at one clear moment, while music and noise cancel out. That is exact to about 0.05 s and mostly takes less than a minute, for a large 4K film a few. When the subtitle inside the video starts doesn't matter, as that is often half a second early.
+- **What isn't off by the same everywhere** waits for you in To do, under Subtitle found. If the pieces of a film don't agree, the app listens to all of it first.
+  - **Different ad breaks:** every part with how far off it is. Change the amounts if you like, and press Adjust.
+  - **Another speed:** right at the start and off at the end, or the other way round.
+  - **Timing unclear:** too few lines, or voices that can't be told apart from the rest. Nothing is changed, and you can move it yourself. A new download is only moved then if it is more than 0.6 s away from the subtitle inside the video.
+- **Chinese that came with the video** is never moved by itself, and Check all timing leaves it out. If you tick it for a title, the app measures it and lets you decide.
+- What you left as it is, or took back, isn't asked about again. Checking everything once more only looks at files that changed.
 - **Or adjust it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
 
 ## Install

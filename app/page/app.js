@@ -275,7 +275,7 @@ function sorted(data) {
   found.unsaved = data.library.reduce((sum, library) => sum + library.unsaved, 0);
   const ids = (...lists) => [...new Set(lists.flat().map(title => (typeof title === 'object' ? title.id : Number(title))))];
   const decided = title => !((title.doubts || []).length && title.doubts.length >= title.count);  // one that only waits for a decision doesn't need another subtitle
-  found.groups = { extra: data.extras || [], found: ids(found.choose, found.unsure, found.refused, data.labels.map(one => one.title)), get: ids([...found.replace, ...found.get].filter(decided)), sound: ids(Object.keys(data.sounds)),
+  found.groups = { extra: data.extras || [], found: ids(data.timings.map(one => one.title).filter(id => !moving.has(id)), found.choose, found.unsure, found.refused, data.labels.map(one => one.title)), get: ids([...found.replace, ...found.get].filter(decided)), sound: ids(Object.keys(data.sounds)),
     new: ids(found.unsearched, Object.keys(data.unsaved)), errors: ids(data.trims.filter(one => one.state === 'stuck').map(one => one.title), data.unread.map(one => one.title), data.wrongs.map(one => one.title)) };
   found.action = Object.entries(found.groups).reduce((sum, [key, list]) => sum + (key === 'extra' ? 0 : list.length), 0);  // extra tracks do no harm
   return found;
@@ -775,12 +775,12 @@ function searchField(key, label, placeholder) {
 }
 const chevron = () => el('i', { className: 'tip' });
 // --- the timing of what is there --------------------------------------------------------------
-const CHECKING = ['Read', 'Compare', 'Listen', 'Completed'], CHECK_STAGES = ['read', 'compare', 'listen'];
-const checkWords = now => (now.state === 'done' ? 'Checked' : now.paused ? 'Reading videos is paused' : now.stage === 'listen' ? `Listening to the voices, ${Math.round(now.percent)}%` : now.stage === 'compare' ? 'Comparing with the English in the video' : 'Reading the subtitles');
+const CHECKING = ['Read', 'Listen', 'Completed'], CHECK_STAGES = { read: 0, listen: 1, all: 1 };
+const checkWords = now => (now.state === 'done' ? 'Checked' : now.paused ? 'Reading videos is paused' : now.stage === 'all' ? `Listening to the voices, ${Math.round(now.percent)}%` : now.stage === 'listen' ? 'Listening to a few short pieces' : 'Reading the subtitle');
 
 function checkJob(now) {
   const stop = () => button('Stop', does(async () => { await call('api/timing/stop', {}); return 'Stopped. What was found so far stays'; }), { key: 'stopcheck', className: 'same' });
-  return { names: CHECKING, at: now.state === 'done' ? 4 : Math.max(0, CHECK_STAGES.indexOf(now.stage)), percent: now.percent, act: now.state !== 'done' && stop(),
+  return { names: CHECKING, at: now.state === 'done' ? CHECKING.length : CHECK_STAGES[now.stage] || 0, percent: now.percent, act: now.state !== 'done' && stop(),
     ...(now.whole ? { name: `Whole library, ${Math.min(now.done + 1, now.total)} of ${now.total}`, about: `Now: ${now.name}` } : { name: now.name, about: checkWords(now) + (now.left > 0 ? ` · ${now.left} more after this` : '') }) };
 }
 
@@ -814,6 +814,8 @@ function shelfList(tab, data, found, titles) {
   const lists = { lost: found.lost.map(title => title.id), skipped: found.skipped.map(title => title.id), ...found.groups };
   const entries = new Map([...data.choose, ...data.hand.titles, ...data.missing].map(title => [title.id, title])), known = new Map(titles.map(title => [title.id, title]));
   const about = title => {
+    const timing = tab === 'found' ? data.timings.filter(one => one.title === title.id) : [];
+    if (timing.length) return timing.length > 1 ? `Timing of ${amount(timing.length, 'episode')}` : timingName(timing[0]) + (timing[0].name && ` in ${timing[0].name}`);
     const entry = entries.get(title.id), whole = title.film ? title.version : amount(title.total, 'episode');
     if (tab === 'all') return title.skipped && title.bad ? 'Skipped' : !title.bad ? (title.marks ? 'Adverts inside' : 'Clean') : title.film || title.bad === title.total && title.why ? title.why : `${amount(title.bad, 'episode')} to look at`;
     if (tab === 'found') return found.refused.includes(entry) ? 'Nothing fits' : !entry || !(entry.doubts || entry.why) ? 'Which Chinese is this?' : entry.film ? large(((entry.doubts || [])[0] || entry).why || entry.why) : (entry.doubts || []).length ? amount(entry.doubts.length, 'episode') : entry.why;
@@ -854,7 +856,7 @@ function drawShelf({ tab, asked, state, list, title, narrowed }, _, id) {
 function forAll(tab, state, found, list) {
   const { check } = state;
   if (tab === 'all') return button(check && check.whole ? 'Stop checking' : 'Check all timing', check && check.whole ? does(async () => { await call('api/timing/stop', {}); return 'Stopped. What was found so far stays'; })
-    : does(async () => { const { videos } = await call('api/timing/check', {}); return `Checking ${amount(videos, 'subtitle')}. What is off is corrected right away`; }), { key: 'checkall' });
+    : does(async () => { const { videos } = await call('api/timing/check', {}); return `Checking ${amount(videos, 'subtitle')}. What is off is corrected right away`; }), { key: 'checkall', title: 'Every subtitle that was added. Not what came with the videos' });
   if (!list.length) return null;
   if (tab === 'sound') return button('Fix all', does(async () => { const { videos } = await call('api/trim/first', {}); return `Setting the original sound as default in ${amount(videos, 'video')}. Nothing is removed`; }), { key: 'fixall', title: 'Only sets the original sound as default. Nothing is removed' });
   if (tab !== 'new') return null;
@@ -874,7 +876,7 @@ function drawOne(title, tab, data, found) {
   const more = tab !== 'all' && el('a', { className: 'button', href: shelfLink('all', id), key: 'more' + id, title: 'Trim tracks, find a subtitle and fix the timing' }, 'More tools');
   const tidy = tab === 'all' && title.marks > 0 && button('Clean up', does(async () => { const { files } = await call('api/clean', { title: id }); return `Cleaning up ${amount(files, 'file')}. You can undo it in History`; }), { key: 'clean' + id, title: 'Takes out adverts and marks of whoever made the subtitle' });
   const here = (...names) => tab === 'all' || names.includes(tab);
-  const boxes = [here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id)].flat().filter(Boolean);
+  const boxes = [here('found') && drawTimings(id, data, some), here('found') && drawReview(title, entry, data, found), here('get') && entry && !title.skipped && drawLinks(title, entry, data, found), here('lost', 'skipped') && drawNothing(title, entry, found, tab), here('new') && found.groups.new.includes(id) && data.unsaved[id] > 0 && drawUnsaved(), here('errors') && drawWrongs(data, id)].flat().filter(Boolean);
   return el('section', { className: 'one', 'data-title': id }, el('div', { className: 'headline' }, el('div', { className: 'grow' }, el('h2', {}, title.name), sub(title.version)), tidy, more, tab !== 'extra' && leave),
     !title.film && el('div', { className: 'eps' }, title.episodes.map(one => el('button', { type: 'button', key: 'ep' + one.path, className: `${tone(one)}${picks.has(one.path) ? ' pick' : ''}`, title: one.why.join('. ') || 'Clean', 'aria-pressed': String(picks.has(one.path)),
       onclick: () => { if (!picks.delete(one.path)) picks.add(one.path); delete ticks[id]; asking.delete(id); refresh(true); } }, one.short, el('span', { className: 'hide' }, one.why.length ? ' ' + one.why.join('. ') : ' clean')))),
@@ -897,8 +899,38 @@ const sendFor = id => async ([file]) => {
 };
 const dropFor = (title, text) => dropBox(`${text}, or click to choose`, FILES, title.film ? sendFor(title.id) : files => (files.length > 1 ? dropAll(files) : sendFor(title.id)(files)), !title.film);
 
+// Timing that the app doesn't correct by itself. moves: what the user chose for each part of a video
+const moves = {}, sideOf = shift => (shift > 0 ? 'early' : 'late');
+const timingName = one => (one.kind === 'inside' ? `Built-in Chinese is ${Math.abs(one.parts[0].shift).toFixed(1)} s ${sideOf(one.parts[0].shift)}` : one.heading);
+const minutes = at => `${at >= 3600 ? `${Math.floor(at / 3600)}:${two(at / 60 % 60)}` : Math.floor(at / 60)}:${two(at % 60)}`;
+
+function drawTimings(id, data, some) {
+  const cards = data.timings.filter(one => one.title === id && (!some.length || some.some(other => other.path === one.path)));
+  return [...cards.slice(0, 3).map(drawTiming), cards.length > 3 && el('p', { className: 'sub more3' }, `${amount(cards.length - 3, 'more episode')}, after these`)];
+}
+
+function drawTiming(one) {
+  const { path, kind, parts, candidate, ends } = one, key = kind + path, shifts = moves[key] || parts.map(part => part.shift), sum = shifts.reduce((all, shift) => all + Math.abs(shift), 0);
+  const nudge = (n, number) => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => { moves[key] = shifts.map((shift, m) => (m === n ? Math.round((shift + number) * 100) / 100 : shift)); refresh(true); }, { key: `nudge${key}${n}${number}`, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
+  const much = n => el('span', { className: 'much', role: 'status' }, delayWords(shifts[n]));
+  const at = when => (Math.abs(when) < 0.3 ? 'In sync' : `${Math.abs(when).toFixed(1)} s ${sideOf(when)}`);
+  const about = { breaks: 'The subtitle was made for another cut, so each part is off by its own amount', speed: ends.length ? `${at(ends[0])} at the start, ${at(ends[1]).toLowerCase()} at the end` : 'It drifts away from the voices',
+    unsure: `The voices can't be told apart from music and noise. ${one.moved ? `It was ${one.moved} to go with the subtitle inside the video` : 'Nothing was changed'}`, inside: 'The app never moves what came with the video by itself' }[kind];
+  const middle = kind === 'breaks' ? el('div', { className: 'parts' }, el('div', { className: 'slab top' }, el('span', {}, 'Part'), el('span', {}, 'Now'), el('span', {}, 'Move by')),
+    parts.map((part, n) => el('div', { className: 'slab' }, el('span', {}, n ? `${minutes(part.from)} to ${n + 1 < parts.length ? minutes(part.to) : 'the end'}` : `Start to ${minutes(part.to)}`), el('span', { className: part.shift ? 'am' : 'gn' }, part.shift ? at(part.shift) : 'In sync'), el('div', { className: 'nudge' }, nudge(n, -0.1), much(n), nudge(n, 0.1)))))
+    : kind === 'unsure' && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Adjust it yourself'), nudge(0, -1), nudge(0, -0.1), much(0), nudge(0, 0.1), nudge(0, 1));
+  const act = (name, words, send, more = {}) => button(name, does(async () => { await send(); delete moves[key]; return words; }), { key: name + key, ...more });
+  const done = 'Moved. You can undo it in History', main = { className: 'main' };
+  return el('div', { className: 'card asks' }, el('div', {}, timingName(one), sub(one.name, about), sub(one.from), one.unsure && el('div', { className: 'sub am' }, one.unsure)), middle, el('div', { className: 'start' }, el('div', { className: 'grow sub' }, candidate ? 'Nothing else was found that fits as it is' : kind === 'unsure' ? '' : 'You can undo it in History'),
+    candidate ? el('a', { className: 'button', href: titleLink(one.title), key: 'see' + key }, 'Preview') : kind !== 'inside' && act('Find another', SEARCHING, () => call('api/begin', { title: one.title, paths: [path], find: true })),
+    !candidate && act('Leave as is', 'Left as it is', () => call('api/timing/leave', { path })),
+    candidate ? act(kind === 'breaks' ? 'Adjust and add' : 'Fix and add', 'Saving it next to the video', () => call('api/use', { candidate, path, shifts: kind === 'breaks' ? shifts : [] }), main)
+      : kind === 'unsure' ? act('Adjust', done, () => call('api/delay', { path, shift: shifts[0] }), { ...main, disabled: Math.abs(sum) < 0.05 })
+        : act(kind === 'breaks' ? 'Adjust' : kind === 'speed' ? 'Fix speed' : `Move ${delayWords(shifts[0])}`, done, () => call('api/timing/fix', { path, shifts: kind === 'breaks' ? shifts : [] }), main)));
+}
+
 function drawReview(title, entry, data, found) {
-  const labels = data.labels.filter(one => one.title === title.id), refused = found.refused.includes(entry), waits = found.choose.includes(entry) || found.unsure.includes(entry), doubts = (entry && entry.doubts) || [];
+  const labels = data.labels.filter(one => one.title === title.id), refused = found.refused.includes(entry), doubts = ((entry && entry.doubts) || []).filter(one => !one.timing), waits = found.choose.includes(entry) || found.unsure.includes(entry) && doubts.length > 0;
   const why = refused ? [entry.note || 'Downloads were checked, and nothing fits'] : waits && (title.film ? [large((doubts[0] || entry).why || '')] : doubts.length ? [`${amount(doubts.length, 'episode')}: ${doubts.slice(0, 4).map(one => one.name).join(', ')}${doubts.length > 4 ? ` and ${doubts.length - 4} more` : ''}`] : [entry.why]);
   return [(refused || waits) && card2(refused ? 'Nothing fits' : title.redo ? 'Another subtitle' : 'Subtitle found', why, button('Review', () => { location.hash = titleLink(title.id); }, { className: 'main', key: 'review' + title.id }), el('div', { className: 'gap2' }, dropFor(title, 'Drop another subtitle here'))),
     labels.length > 0 && el('div', { className: 'rows asks' }, labelRows(labels))];
@@ -960,18 +992,21 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   if (only === 'find' && (!lacking || data.unsaved[id])) return null;
   const wish = only ? { find: only === 'find', fix: false, shift: 0 } : { find: false, fix: false, shift: 0, ...wishes[id] }, part = some.length ? some : title.episodes, files = part.filter(one => one.file);
   const set = change => { wishes[id] = { ...wish, ...change }; asking.delete(id); refresh(true); }, busy = title.busy;
-  const tick = (name, details, yellow, key, off, onchange) => el('label', { className: 'step' }, el('div', { className: 'grow' }, name, el('div', { className: 'sub' + (yellow ? ' am' : '') }, details)), el('input', { type: 'checkbox', checked: wish[key], disabled: off, key: key + id, 'aria-label': name, onchange }));
+  const tick = (name, details, tone, key, off, onchange) => el('label', { className: 'step' }, el('div', { className: 'grow' }, name, el('div', { className: `sub ${tone}` }, details)), el('input', { type: 'checkbox', checked: wish[key], disabled: off, key: key + id, 'aria-label': name, onchange }));
   // 1. tracks
   const tracks = only === 'find' ? { count: 0, gone: [], add: [], videos: 0 } : tracksOf(title, tab === 'extra'), { plan } = tracks, unfold = 'tracks' + id, first = title.tracks && title.tracks.first, open = only === 'trim' || opened.has(unfold) !== Boolean(first);  // what is wrong is unfolded at first
   const trimWords = !title.tracks ? 'Only for .mkv videos' : first ? `${first} is set as default` : title.tracks.count ? 'Extra subtitles or sound tracks present' : 'Nothing to trim';
   const trimRow = el('div', { className: 'step fold' + (open && title.tracks ? ' un' : ''), ...(title.tracks && !only ? { role: 'button', tabIndex: 0, 'aria-expanded': String(open), key: unfold, onclick: () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, onkeydown: event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); event.currentTarget.click(); } } } : {}) },
-    el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: 'sub' + (first ? ' am' : '') }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && !only && chevron());
+    el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: `sub ${first ? 'am' : title.tracks && !title.tracks.count ? 'gn' : ''}` }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && !only && chevron());
   // 2. subtitle
   const missing = part.filter(one => !one.chinese).length, findWords = busy ? 'Searching' : !missing ? 'Has Chinese' : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
   const byHand = wish.find && !dropped && el('div', { className: 'under' }, dropFor(title, 'Drop a subtitle here'), el('p', { className: 'sub' }, 'Search by hand on ', search('r3sub', title), ', ', search('SubHD', title), ' or ', search('Zimuku', title)));
   // 3. timing
-  const states = files.map(one => one.timing.state), count = (...names) => states.filter(state => names.includes(state)).length, off = count('off'), good = count('ok', 'slight', 'fixed');
-  const timeWords = !files.length ? (missing ? 'Done with the search' : 'The Chinese is inside the video') : count('now', 'waiting') ? 'Checking' : off ? (files.length > 1 ? `${off} out of sync` : `Out of sync, ${files[0].timing.words}`) : files.length === 1 && files[0].timing.words ? files[0].timing.words + (states[0] === 'slight' ? ', tick to correct it' : '') : good === files.length ? (count('slight') ? `In sync, ${count('slight')} slightly off` : `In sync${files.some(one => one.timing.heard) ? `, ${files.filter(one => one.timing.heard).length} only by the voices` : ''}`) : good ? `${good} of ${files.length} checked` : 'No known problem, not checked yet';
+  const count = (...names) => files.filter(one => names.includes(one.timing.state)).length, asks = count('off', 'breaks', 'speed', 'unsure', 'inside'), failed = count('failed'), fine = count('ok', 'fixed', 'left'), own = count('own'), rest = files.length - asks - failed - fine - own;
+  const [timeWords, timeTone] = !files.length ? (missing ? ['Done with the search', ''] : ['The Chinese is inside the video', 'gn']) : count('now', 'waiting') ? ['Checking', '']
+    : files.length === 1 ? [files[0].timing.state === 'off' ? `Out of sync, ${files[0].timing.words}` : files[0].timing.words || 'Not checked yet', asks || failed ? 'am' : rest ? '' : 'gn']
+      : asks ? [`${fine ? `${fine} in sync, ` : ''}${asks} ${asks === 1 ? 'waits' : 'wait'} for your choice above`, 'am'] : failed ? [`${amount(failed, 'episode')} couldn't be checked`, 'am']
+        : rest ? [fine || own ? `${rest} of ${files.length} not checked yet` : 'Not checked yet', ''] : [!own ? 'In sync' : fine ? `${fine} in sync, ${own} came with the video` : 'Came with the video', 'gn'];
   const by = number => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => set({ shift: Math.max(-600, Math.min(600, Math.round((wish.shift + number) * 10) / 10)), fix: false, find: false }), { key: 'by' + number, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
   const mover = files.length > 0 && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Or adjust it yourself'), by(-1), by(-0.1), el('span', { className: 'much', role: 'status' }, delayWords(wish.shift)), by(0.1), by(1));
   // and the button that does it
@@ -981,7 +1016,7 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
     asking.delete(id); delete ticks[id]; delete wishes[id];
     return words;
   });
-  const told = [trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (count('slight') ? 'What is slightly off is corrected too' : 'What is off is corrected right away'), find && !missing && 'The subtitle you have stays until you choose another'].filter(Boolean);
+  const told = [trims && `${title.film ? '' : `${amount(tracks.videos, 'episode')}, `}about ${title.tracks.minutes} min`, wish.shift !== 0 && `Moves ${files.length > 1 ? `${files.length} Chinese subtitles` : 'the Chinese subtitle'} ${delayWords(wish.shift)}`, fix && (files.every(one => one.timing.state === 'own') ? 'It is only measured. If it is off, you decide' : 'What is off is corrected right away'), find && !missing && 'The subtitle you have stays until you choose another'].filter(Boolean);
   const foot = asking.has(id) && trims ? el('div', { className: 'start' }, el('div', { className: 'grow sub' }, `${tracks.work} ${tracks.add.length ? 'in' : 'from'} ${tracks.videos > 1 ? 'each of ' : ''}${amount(tracks.videos, 'video')}. About ${title.tracks.minutes} min, can't be undone`),
     button('Back', () => { asking.delete(id); refresh(true); }, { key: 'askback' }), button('Start now', begin('', 'Started. You can follow it under Progress'), { key: 'asknow' }),
     el('span', { className: 'later' }, timePicker(title.trim_at, 'askat', at => call('api/settings', { trim_at: at })), button('Schedule', event => begin(title.trim_at, `Trimming is planned: ${dayOf(title.trim_at).toLowerCase()} at ${title.trim_at}`)(event), { className: 'main', key: 'asklater' })))
@@ -989,8 +1024,8 @@ function drawSteps(title, tab, data, lacking, some, dropped) {
   if (only === 'trim') return [el('div', { className: 'card steps3' }, trimRow, title.tracks && tracks.list), foot];
   if (only) return [el('div', { className: 'card steps3' }, el('div', { className: 'step' }, el('div', { className: 'grow' }, 'Find subtitle', el('div', { className: 'sub am' }, findWords))), byHand), foot];
   return [el('div', { className: 'card steps3' }, trimRow, open && title.tracks && tracks.list,
-    tick('Find subtitle', findWords, missing > 0 && !busy && !title.skipped, 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand,
-    tick('Fix timing automatically', timeWords, off > 0, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
+    tick('Find subtitle', findWords, busy || title.skipped && missing ? '' : missing ? 'am' : 'gn', 'find', busy, event => set({ find: event.target.checked, shift: 0 })), byHand,
+    tick('Fix timing automatically', timeWords, timeTone, 'fix', !files.length || count('now', 'waiting') > 0, event => set({ fix: event.target.checked, shift: 0 })), mover), foot];
 }
 
 // The tracks of a title: the list with its ticks, and what goes if the user starts now. extra: what isn't needed is unticked already

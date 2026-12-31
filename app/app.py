@@ -12,6 +12,7 @@ import traceback
 import unicodedata
 import uuid
 
+import lead
 import trim
 
 from ai import NoAnswer, agrees
@@ -22,7 +23,7 @@ from store import Store
 from subhd import KINDS as HD_KINDS, SOURCES as HD_SOURCES, Away, address, chinese_name, original_name, season_in_chinese, suitable
 from subs import CREDIT, parse, rewrite
 from timing import clock, compare, long_gap
-from voices import OUT, Change
+from voices import Change
 
 DEFAULTS = {"keep": {"zh": True, "en": True}, "save_new": True, "search_new": True, "approve": "ai", "prefer": "sup", "r3sub": True, "subhd": True, "fix_labels": True, "trim_new": False, "trim_at": "02:00"}
 REVIEWS = 3                 # how often the LLM gets other lines of a download when it isn't sure
@@ -45,6 +46,7 @@ SERVICES = {"DSNP": "Disney+", "AMZN": "Amazon", "ATVP": "Apple TV+", "ATV": "Ap
             "BCORE": "Bravia Core", "IP": "BBC iPlayer", "FRIDAY": "friDay", "LINETV": "LINE TV"}
 KINDS = {"sup": "PGS", "srt": "SRT", "ass": "SRT", "ssa": "SRT"}  # as they are saved
 BY_HAND = "r3sub only lets browsers download right now"
+WAITS = {"breaks": "Different ad breaks", "speed": "Another speed", "unsure": "Timing unclear", "inside": "Built-in Chinese is off"}  # timing that the user has to decide about
 STAGES = ("search", "download", "timing", "ai", "done")  # what a title goes through, as the page shows it
 # how a video's file name shows where it came from, and the matching label on r3sub
 RELEASES = ((r"2160p.*(remux|blu-?ray)|(remux|blu-?ray).*2160p", ("4K藍光原碟", "藍光原碟")), (r"remux|blu-?ray", ("藍光原碟", "4K藍光原碟")),
@@ -57,7 +59,7 @@ CREATE TABLE IF NOT EXISTS titles(id INTEGER PRIMARY KEY, server TEXT, folder TE
     offer TEXT DEFAULT '{}', searched INTEGER DEFAULT 0, hd TEXT DEFAULT '', picked TEXT DEFAULT '[]',
     UNIQUE(server, folder, season));
 CREATE TABLE IF NOT EXISTS videos(server TEXT, path TEXT, title INTEGER, stamp TEXT, zh TEXT, en TEXT, problem TEXT, unsaved INTEGER, ask TEXT DEFAULT '',
-    inside INTEGER DEFAULT 0, marks INTEGER DEFAULT 0, PRIMARY KEY(server, path));
+    inside INTEGER DEFAULT 0, marks INTEGER DEFAULT 0, own INTEGER DEFAULT 0, PRIMARY KEY(server, path));
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, kind TEXT, ref TEXT, after REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS candidates(id INTEGER PRIMARY KEY AUTOINCREMENT, title INTEGER, source TEXT, folder TEXT, about TEXT, results TEXT);
 CREATE TABLE IF NOT EXISTS refs(server TEXT, path TEXT, stamp TEXT, source TEXT, body TEXT, PRIMARY KEY(server, path));
@@ -246,6 +248,11 @@ class App:
             self.store.write("ALTER TABLE videos ADD COLUMN inside INTEGER DEFAULT 0")
         if "marks" not in [column[1] for column in self.store.read("PRAGMA table_info(videos)")]:
             self.store.write("ALTER TABLE videos ADD COLUMN marks INTEGER DEFAULT 0")
+        if "own" not in [column[1] for column in self.store.read("PRAGMA table_info(videos)")]:
+            self.store.write("ALTER TABLE videos ADD COLUMN own INTEGER DEFAULT 0")
+        if not self.store.setting("leads"):  # before 1.4 the timing was measured in another way
+            self.store.write("DELETE FROM checks WHERE state != 'fixed'")
+            self.store.set("leads", True)
         if "offer" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:
             self.store.write("ALTER TABLE titles ADD COLUMN offer TEXT DEFAULT '{}'")
         if "searched" not in [column[1] for column in self.store.read("PRAGMA table_info(titles)")]:  # made before first searches started by themselves
@@ -448,6 +455,8 @@ class App:
             title = title or self.title_id(server, path)
             if ok:
                 self.forget_check(server, path)
+                if message.get("timing"):
+                    self.note_timing(server, path, message["timing"])
                 self.store.write("UPDATE runs SET added = added + 1 WHERE title = ? AND state = 'open'", title)
                 self.event(server, path, "Chinese added · " + about.get("from", ""), "warn" if row["problem"] else "ok")
                 self.tell(server, path)
@@ -466,6 +475,7 @@ class App:
         elif kind == "retime" and ok and "delay" in about:
             self.forget_check(server, path)
             self.store.write("INSERT OR REPLACE INTO delays VALUES(?, ?, ?, ?, ?)", server, path, time.time(), about["delay"], message["placed"])
+            self.note_timing(server, path, {"state": "left", "why": "Adjusted by you", "file": message["file"]})
             self.tell(server, path)
         elif kind == "retime" and ok:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ?", server, path)
@@ -473,9 +483,9 @@ class App:
             self.tell(server, path)
         elif kind == "remove" and ok:
             self.store.write("DELETE FROM delays WHERE server = ? AND path = ? AND placed = ?", server, path, message.get("placed", 0))
-            row = self.store.one("SELECT off, body FROM checks WHERE server = ? AND path = ? AND state = 'fixed' AND placed = ?", server, path, message.get("placed", 0))
-            if row:  # its timing is as wrong again as it was
-                self.store.write("UPDATE checks SET state = ?, file = ?, placed = 0 WHERE server = ? AND path = ?", "off" if row[0] > OUT else "slight", json.loads(row[1])["file"], server, path)
+            row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state = 'fixed' AND placed = ?", server, path, message.get("placed", 0))
+            if row:  # the user wants it like this
+                self.note_timing(server, path, {**json.loads(row[0]), "state": "left", "why": "You took the change back"})
             else:
                 self.forget_check(server, path)
         elif kind == "clean" and ok:
@@ -508,8 +518,8 @@ class App:
             self.store.write("UPDATE titles SET offer = '{}', hd = '' WHERE id = ?", title)
         elif accepted and accepted[0] == row["problem"]:
             row = {**row, "problem": ""}
-        self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", server, row["path"], title,
-                         row["stamp"], row["zh"], row["en"], row["problem"], len(row["unsaved"]), row.get("ask", ""), int(row.get("inside", False)), int(row.get("marks", 0)))
+        self.store.write("INSERT OR REPLACE INTO videos VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", server, row["path"], title,
+                         row["stamp"], row["zh"], row["en"], row["problem"], len(row["unsaved"]), row.get("ask", ""), int(row.get("inside", False)), int(row.get("marks", 0)), int(row.get("own", False)))
         if row["problem"] != before[1] and row["zh"] == "file" and row["problem"]:
             self.store.write("UPDATE titles SET state = '' WHERE id = ? AND state = 'skipped'", title)
             self.add_task(title, "own")  # perhaps the file only needs another timing
@@ -867,11 +877,13 @@ class App:
         # each episode by itself: one file of a pack may be wrong or right whatever the others are, and so may the release of one video
         for path, result in (item for results in rows for item in results.items()):
             review = result.get("review")
-            if path not in paths or not (self.usable(result) or result.get("mostly")) or (review and not review.get("unsure") and not (result.get("mostly") and review["ok"])):
+            if path not in paths or not (self.usable(result) or result.get("mostly")) or (review and not review.get("unsure") and not ((result.get("mostly") or self.edged(result)) and review["ok"])):
                 continue
             share = result.get("good", 0) / max(1, result.get("points", 1))
             if result.get("mostly"):
                 yield path, share, f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The LLM {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
+            elif self.edged(result):
+                yield path, share, WAITS["breaks" if result.get("jumps") else "speed"] + (f". The LLM isn't sure: {review['why']}" if review and not review["ok"] else "")
             elif review:
                 yield path, share, f"The LLM isn't sure: {review['why']}"
             elif result["verdict"] == "unsure":
@@ -905,8 +917,7 @@ class App:
             return f"{len(good)} of {count} fit"
         if not good:
             return "Doesn't fit"
-        speed, shift = good[0]["speed"], good[0]["shift"]
-        return "Breaks adjusted" if good[0].get("jumps") else "Speed corrected" if abs(speed - 1) > 0.0005 else f"Moved {abs(shift):.1f} s {'earlier' if shift < 0 else 'later'}" if abs(shift) >= 0.05 else "Fits"
+        return "Fits" if not self.edged(good[0]) else "Other ad breaks" if good[0].get("jumps") else "Another speed"
 
     def episodes_in(self, title, current, run=0):
         """What the page shows about the episodes of a run, by default the one that is open. look: ok, now, look for one that the user has to decide about, or empty."""
@@ -999,6 +1010,11 @@ class App:
     @staticmethod
     def usable(result):
         return result["verdict"] in ("fits", "unsure")
+
+    @staticmethod
+    def edged(result):
+        """It has other breaks for adverts than the video, or another speed. Then the user decides."""
+        return lead.edged(result, result["ends"])
 
     @staticmethod
     def sure(result):
@@ -1311,13 +1327,17 @@ class App:
 
         For an episode that is also if it doesn't fit at all, because its breaks for adverts may differ. A film has none, and takes long to read."""
         best = best_for(place, files, reference, episode, season)
-        doubt = best and (best.get("mostly") or title.season >= 0 and (best["verdict"] != "fits" or best.get("uneven")))
+        doubt = best and (best.get("mostly") or self.usable(best) and self.edged(best) or title.season >= 0 and (best["verdict"] != "fits" or best.get("uneven")))
         if doubt and reference["kind"] == "lines" and not reference.get("voice"):
             video, before = next((v for v in self.wanted(title.id) if v.path == path), None), set(self.failed)
             heard = self.references(title, [video], listen=True).get(path) if video else None
             self.failed = before  # what was compared already still counts
             if heard:
-                return best_for(place, files, heard, episode, season) or best
+                best, reference = best_for(place, files, heard, episode, season) or best, heard
+        if best and self.usable(best) and self.edged(best) and reference.get("voice"):  # what each part needs, as exactly as the voices tell
+            told = lead.whole(reference, parse(load(place, best), best["kind"]))
+            if told["state"] != "unsure":
+                best.update(told["change"], parted=told.get("ends") or [])
         return best
 
     def judge_each(self, title, wanted, folder, files, sure):
@@ -1499,7 +1519,7 @@ class App:
         episodes = {episode_of(f["name"], title.season) for f in self.unpacked(folder) or []} if title.season >= 0 else set()
         lacking = {episode_of(path.rsplit("/", 1)[-1]) for path in wanted} if title.season >= 0 else set()
         if done:
-            words = [KINDS[done[0]["kind"]], self.change_words(done[0]) if title.season < 0 else f"for {amount(len(done), 'episode')}",
+            words = [KINDS[done[0]["kind"]], self.checked(ident)[1](done[0]["path"])["words"] if title.season < 0 else f"for {amount(len(done), 'episode')}",
                      "checked by the LLM" if all((r.get("review") or {}).get("ok") for r in done) else ""]
             return {**found, "text": " · ".join(filter(None, words)), "state": "added"}
         if not wanted or results and not {r["path"] for r in results} & wanted or episodes - {None} and None not in episodes and not episodes & lacking:
@@ -1508,7 +1528,7 @@ class App:
             return {**found, "text": "The LLM checks it next" if self.ai.state == "connected" else "It waits until the LLM can check it"}
         if title.state == "choose":
             return {**found, "text": "It's up to you", "state": "look"}
-        if any(r.get("mostly") for r in results) and self.undecided(ident):
+        if any(r.get("mostly") or self.edged(r) for r in results) and self.undecided(ident):
             return {**found, "text": self.undecided(ident), "state": "look"}
         gap = next((long_gap(r["missing"], r.get("until") or r["ends"]) for r in results if r["verdict"] == "fits" and not self.sure(r)), None)
         if gap and not any(r.get("review") for r in results):  # perhaps only a song, but the user should know
@@ -1541,7 +1561,7 @@ class App:
         if self.judge_is() != "timing" or not rows:
             return
         results = rows[0][4]
-        if len(results) == len(wanted) and all(r["verdict"] == "fits" and not r["missing"] and not r["remarks"] and r["kind"] != "sup" for r in results.values()):
+        if len(results) == len(wanted) and all(r["verdict"] == "fits" and not self.edged(r) and not r["missing"] and not r["remarks"] and r["kind"] != "sup" for r in results.values()):
             self.use(rows[0][0])
 
     def review(self, title, _):
@@ -1552,7 +1572,7 @@ class App:
             second = None  # what is used if nothing better comes
             for ident, _, _, _, results in rows:
                 result = results.get(video.path)
-                if result and self.sure(result):
+                if result and self.sure(result) and not self.edged(result):
                     verdict = result.get("review") or self.inspect(title, ident, video.path)
                     if not verdict["ok"]:
                         refused += 1
@@ -1566,7 +1586,7 @@ class App:
                 continue
             for ident, _, _, _, results in rows:  # nothing clearly fits, so see what the words say about what mostly does
                 result = results.get(video.path)
-                if result and result.get("mostly") and not result.get("review"):
+                if result and (result.get("mostly") or self.sure(result) and self.edged(result)) and not result.get("review"):
                     self.inspect(title, ident, video.path)
         self.mark(title.id, "ai", "Agrees" if chosen else "Not sure" if self.undecided(title.id) else "Disagrees")
         with self.store.together():  # otherwise the first could be in place before the second is noted
@@ -1626,10 +1646,11 @@ class App:
         self.tell(server, path)
         self.settle(title)
 
-    def use(self, ident, only=None):
+    def use(self, ident, only=None, shifts=()):
         """Put a chosen subtitle next to its videos, with its timing corrected. Returns how many videos that is for.
 
         only: the user looked at this one video and wants the subtitle for it, even if it doesn't seem to fit. Or several, as a set.
+        shifts: what the user chose for each part, if the breaks for adverts differ.
         """
         only = {only} if isinstance(only, str) else only
         row = self.store.one("SELECT title, folder, about, results FROM candidates WHERE id = ?", ident)
@@ -1652,15 +1673,18 @@ class App:
             kinds = "/".join(sorted({KINDS[r["kind"]] for r in chosen.values()}))
             self.settle_run(title.id, {"up": "Your file", "own": "The file you have"}.get(folder.split("-")[0], about["heading"]) + " " + kinds, self.fit_words(title, chosen, len(wanted)), "Agrees" if agreed else "Not used" if alone else "Chosen by you")
             for path, result in chosen.items():
-                data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], Change(result))
+                exact = self.edged(result)
+                change = {"speed": result["speed"], "shift": result["shift"], "jumps": result.get("jumps") or []} if exact else {"speed": 1.0, "shift": round(Change(result)(result["ends"] / 2) - result["ends"] / 2, 3), "jumps": []}
+                change = lead.tuned(change, shifts) if shifts else change
+                data = rewrite(load(os.path.join(self.downloads, folder), result), result["kind"], Change({}))
                 digest = hashlib.sha256(data).hexdigest()
                 with open(os.path.join(self.files, digest), "wb") as f:
                     f.write(data)
-                moved = (", timing corrected" if self.shift_words([result]) else "") + ("" if self.usable(result) else ", used anyway") + (
+                more = ("" if self.usable(result) else ", used anyway") + (
                     ", checked by the LLM" if (result.get("review") or {}).get("ok") else "") + (", some mainland wording" if (result.get("review") or {}).get("mainland") or any("mainland" in remark for remark in result["remarks"]) else "")
                 self.note(ident, path, used=True)
                 command = self.send(title.server, "add", path, file=digest, sha256=digest, type="sup" if result["kind"] == "sup" else "srt",
-                                    replace=wanted[path].zh == "file", about={"from": about["heading"] + moved})
+                                    replace=wanted[path].zh == "file", change=change, exact=exact, about={"from": about["heading"], "more": more})
                 self.adding[command] = title.id
             # after one episode of a season, the others can still be chosen
             self.store.write("UPDATE titles SET state = 'saving', again = 0, redo = ? WHERE id = ?", int(title.redo and len(chosen) < len(wanted) and bool(only)), title.id)
@@ -1859,7 +1883,7 @@ class App:
         for title, results in read("SELECT title, results FROM candidates"):
             compared[title].append(json.loads(results))
             found[title] += any(self.usable(r) or r.get("mostly") for r in compared[title][-1].values())
-        choose, missing, hand, asked = [], [], [], self.judge_is() != "ai"
+        choose, missing, hand, asked, timings = [], [], [], self.judge_is() != "ai", self.waiting_timings()
         sent = self.handed()
         under_way = {one["title"] for one in sent.values() if one["state"] in UNDER_WAY}
         for row in read("SELECT * FROM titles ORDER BY name COLLATE NOCASE, season"):
@@ -1877,8 +1901,10 @@ class App:
                 choose.append(entry)
             elif (lacking[title.id] or bad) and (title.state != "saving" or title.id in under_way):
                 doubts = self.doubtful(title.id, compared[title.id], paths[title.id]) if title.state != "skipped" else {}
+                timings += (parted := self.parted(title.id, doubts))
+                parted = {one["path"] for one in parted}
                 entry.update(undecided=self.undecided(title.id, compared[title.id], paths[title.id]) if doubts else "", searched=bool(title.searched), again=title.again,
-                             doubts=[{"name": "" if title.season < 0 else short(path).rsplit(" ", 1)[-1], "why": why} for path, why in doubts.items()],
+                             doubts=[{"name": "" if title.season < 0 else short(path).rsplit(" ", 1)[-1], "why": why, "timing": path in parted} for path, why in doubts.items()],
                              other=self.other_release(title.id) if title.searched and title.state != "skipped" else None,
                              refused=self.refused(title), hd=json.loads(title.hd or "{}") if title.state != "skipped" else {})
                 entry.update(count=lacking[title.id] + len(bad), note=" · ".join(filter(None, (bad[0] if bad else "", title.note))))
@@ -1899,7 +1925,7 @@ class App:
                     kind = "films" if path.startswith("movies/") else "episodes"
                     have.update([kind] if why else [kind, kind + "_done"])
         sounds = collections.Counter(ident for ident, path in read("SELECT title, path FROM videos") if path in self.sounds() and ident not in skipped)
-        return {"have": {name: have[name] for name in ("films", "films_done", "episodes", "episodes_done")}, "sounds": dict(sounds), "unsaved": dict(read("SELECT title, count(*) FROM videos WHERE unsaved > 0 GROUP BY title")), "wrongs": self.wrongs(), "finished": self.lately(),
+        return {"have": {name: have[name] for name in ("films", "films_done", "episodes", "episodes_done")}, "sounds": dict(sounds), "unsaved": dict(read("SELECT title, count(*) FROM videos WHERE unsaved > 0 GROUP BY title")), "wrongs": self.wrongs(), "finished": self.lately(), "timings": timings,
                 "counts": {"videos": count, "zh": zh or 0, "en": en or 0, "choose": len(choose) + len(labels)},
                 "name": self.name,
                 "library": [{"working": self.connected(name), "paused": name in paused,
@@ -2005,7 +2031,7 @@ class App:
             return "Made for a faster or slower version"
         shifts = sorted(r["shift"] for r in results)
         middle = shifts[len(shifts) // 2]
-        if max(abs(s) for s in shifts) <= 0.3:
+        if max(abs(s) for s in shifts) <= 0.6:  # the subtitle inside may be that far off itself
             return ""
         if shifts[-1] - shifts[0] > 1.5:
             return f"Between {abs(min(shifts, key=abs)):.1f} and {abs(max(shifts, key=abs)):.1f} s off"
@@ -2239,11 +2265,11 @@ class App:
 
     def check_timing(self, title=None, path=None, some=()):
         """See whether Chinese files go with what is said: one video, a title or some of its episodes, or the whole library. What the user picks comes before the library."""
-        rows = self.store.read("SELECT server, path FROM videos WHERE zh = 'file' AND stamp != '' AND (? IS NULL OR title = ?) AND (? IS NULL OR path = ?) ORDER BY path", title, title, path, path)
+        whole = title is None and path is None  # then without what was saved from the videos themselves
+        rows = self.store.read("SELECT server, path FROM videos WHERE zh = 'file' AND stamp != '' AND (? IS NULL OR title = ?) AND (? IS NULL OR path = ?) AND NOT (? AND own) ORDER BY path", title, title, path, path, whole)
         rows = [row for row in rows if not some or row[1] in some]
         if not rows:
             raise Unusable("there is no Chinese file to check")
-        whole = title is None and path is None
         with self.store.together():
             if whole:
                 self.store.write("UPDATE checks SET lib = 0")
@@ -2304,7 +2330,7 @@ class App:
         self.swept()
         row = self.store.one("SELECT server, path, first FROM checking ORDER BY first DESC, path LIKE 'movies/%', path LIMIT 1")  # films take much longer
         if row and self.connected(row[0]) and row[0] not in self.store.setting("paused", []):
-            before = None if row[2] else self.store.one("SELECT file FROM checks WHERE server = ? AND path = ? AND state NOT IN ('failed', 'unsure')", *row[:2])
+            before = None if row[2] else self.store.one("SELECT file FROM checks WHERE server = ? AND path = ? AND state != 'failed' AND (state != 'fixed' OR json_extract(body, '$.lead') IS NOT NULL)", *row[:2])
             with self.store.together():
                 self.store.write("UPDATE checking SET since = ? WHERE server = ? AND path = ?", time.time(), *row[:2])
                 self.send(row[0], "check", row[1], known=before[0] if before else "")
@@ -2319,22 +2345,66 @@ class App:
                              time.time(), row[0], server, path)
         else:
             told = message if message["ok"] else {"state": "failed", "why": message["text"]}
-            listed_ = self.store.one("SELECT lib FROM checks WHERE server = ? AND path = ?", server, path)  # one from the list of the library stays there
-            self.store.write("INSERT OR REPLACE INTO checks(server, path, at, state, off, way, body, file, lib) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", server, path, time.time(), told["state"], told.get("off", 0), told.get("way", ""),
-                             json.dumps({name: told[name] for name in ("change", "english", "file", "why", "by") if name in told}), told.get("file", ""), max(row[0], listed_[0] if listed_ else 0))
+            if told["state"] == "off" and told.get("own"):  # what came with the video is only moved if the user wants that
+                told = {**told, "state": "inside"}
+            self.note_timing(server, path, told, row[0])
         if row[0]:
             sweep = self.store.setting("sweep", {})
             self.store.set("sweep", {**sweep, "done": sweep.get("done", 0) + 1})
             self.swept()
         if row[1]:
             self.store.set("checked", {"path": path, "at": time.time()})
-        if message["ok"] and message.get("state") == "off":  # it can be undone in the history
+        if message["ok"] and message.get("state") == "off" and not message.get("own"):  # it can be undone in the history
             self.send_fix(server, path)
         self.nudge()
 
-    def fix_timing(self, server, path):
-        """Correct what the last check found."""
-        self.ask(server, "retime", path, **self.found_for(server, path))
+    def note_timing(self, server, path, told, lib=0):
+        """Remember what is known about the timing of a Chinese file."""
+        before = self.store.one("SELECT lib FROM checks WHERE server = ? AND path = ?", server, path)  # one from the list of the library stays there
+        change = told.get("change") or {}
+        most = max([change.get("shift", 0), *(shift for _, shift in change.get("jumps") or [])], key=abs)
+        self.store.write("INSERT OR REPLACE INTO checks(server, path, at, state, off, way, body, file, lib) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", server, path, time.time(), told["state"], abs(most), "early" if most > 0 else "late",
+                         json.dumps({name: told[name] for name in ("change", "file", "why", "lead", "ends", "moved") if name in told}), told.get("file", ""), max(lib, before[0] if before else 0))
+
+    def leave_timing(self, server, path):
+        """The user wants it as it is, so nobody asks about this file again."""
+        row = self.store.one(f"SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ({','.join('?' * len(WAITS))})", server, path, *WAITS)
+        if not row:
+            raise Unusable("there is nothing to decide any more")
+        self.note_timing(server, path, {**json.loads(row[0]), "state": "left", "why": "Left as it is"})
+        self.nudge()
+
+    def fix_timing(self, server, path, shifts=()):
+        """Correct what the last check found. shifts: what the user chose for each part instead."""
+        found = self.found_for(server, path, shifts)
+        self.store.write("UPDATE checks SET body = json_set(body, '$.change', json(?)) WHERE server = ? AND path = ?", json.dumps(found["change"]), server, path)
+        self.ask(server, "retime", path, **found)
+
+    def waiting_timings(self):
+        """The files whose timing the user has to decide about."""
+        return [self.timing_card(title, path, state, json.loads(body)) for title, path, state, body in self.store.read(
+            f"SELECT v.title, c.path, c.state, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path JOIN titles t ON t.id = v.title WHERE v.zh = 'file' AND t.state != 'skipped' AND c.state IN ({','.join('?' * len(WAITS))}) ORDER BY c.path", *WAITS)]
+
+    def parted(self, title, doubts):
+        """The same for downloads that aren't used yet, because their breaks or speed differ: the best one for each video."""
+        found, edge = {}, (WAITS["breaks"], WAITS["speed"])
+        if any(why.startswith(edge) for why in doubts.values()):
+            for ident, _, _, about, results in self.choices(title):
+                for path, result in results.items():
+                    review = result.get("review")
+                    if path not in found and doubts.get(path, "").startswith(edge) and self.usable(result) and self.edged(result) and (not review or review["ok"] or review.get("unsure")):
+                        change = {name: result.get(name) or [] if name == "jumps" else result[name] for name in ("speed", "shift", "jumps")}
+                        found[path] = {**self.timing_card(title, path, "breaks" if change["jumps"] else "speed", {"change": change, "ends": result.get("parted")}), "candidate": ident, "from": about["heading"],
+                                       "unsure": f"The LLM isn't sure: {review['why']}" if review and not review["ok"] else ""}
+        return list(found.values())
+
+    @staticmethod
+    def timing_card(title, path, state, found):
+        change = found.get("change") or {"speed": 1, "shift": 0, "jumps": []}
+        edges = [at + shift for at, shift in change["jumps"]]  # as the video counts
+        return {"title": title, "path": path, "name": short(path).rsplit(" ", 1)[-1] if title_of(path)[1] >= 0 else "", "kind": state, "heading": WAITS[state], "candidate": 0, "ends": found.get("ends") or [],
+                "moved": lead.words(found.get("moved") or {}),
+                "parts": [{"from": begin, "to": end, "shift": shift} for begin, end, shift in zip([0, *edges], [*edges, 0], [change["shift"], *(shift for _, shift in change["jumps"])])]}
 
     def send_fix(self, server, path):
         """The same without waiting for it."""
@@ -2347,12 +2417,13 @@ class App:
             self.send_fix(server, path)
         return len(rows)
 
-    def found_for(self, server, path):
-        row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ('off', 'slight')", server, path)
+    def found_for(self, server, path, shifts=()):
+        row = self.store.one("SELECT body FROM checks WHERE server = ? AND path = ? AND state IN ('off', 'inside', 'breaks', 'speed')", server, path)
         if not row:
             raise Unusable("there is nothing to correct any more")
         found = json.loads(row[0])
-        return {"file": found["file"], "change": found["change"], "english": found.get("english"), "words": self.change_words(found["change"])}
+        change = lead.tuned(found["change"], shifts) if shifts else found["change"]
+        return {"file": found["file"], "change": change, "words": lead.words(change)}
 
     def set_delay(self, server, path, shift):
         """Show the Chinese subtitle this many seconds later, or earlier if it is below zero, because the user saw that it is off."""
@@ -2402,16 +2473,18 @@ class App:
 
     def checked(self, title=None):
         """({path: what the last check found}, a function that tells it in words) for the Chinese files of a title or the whole library."""
-        checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "why": json.loads(body).get("why", ""), "by": json.loads(body).get("by", "")} for path, state, off, way, lib, at, body in
+        checks = {path: {"state": state, "off": off, "way": way, "lib": lib, "at": at, "body": json.loads(body)} for path, state, off, way, lib, at, body in
                   self.store.read("SELECT c.path, c.state, c.off, c.way, c.lib, c.at, c.body FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.zh = 'file' AND (? IS NULL OR v.title = ?)", title, title)}
         waiting = {path: "now" if since else "waiting" if first else "" for path, since, first in self.store.read("SELECT path, since, first FROM checking")}
+        own = {path for path, in self.store.read("SELECT path FROM videos WHERE own AND (? IS NULL OR title = ?)", title, title)}
 
         def told(path):
             found = checks.get(path, {})
-            state = waiting.get(path) or found.get("state", "")
-            heard = state == "ok" and found.get("by") == "voices"
-            text = {"ok": "In sync by the voices, within about 0.4 s" if heard else "", "off": f"{found.get('off', 0):.1f} s {found.get('way')}", "fixed": f"Fixed, was {found.get('off', 0):.1f} s {found.get('way')}", "unsure": "Can't tell, the voices aren't clear", "failed": f"Not checked: {found.get('why')}"}
-            return {"path": path, "name": self.spot(path), "state": state, "words": text.get("off" if state == "slight" else state, ""), "heard": heard}
+            body, state = found.get("body", {}), waiting.get(path) or found.get("state") or ("own" if path in own else "")
+            off, moved = f"{found.get('off', 0):.1f} s {found.get('way')}", lead.words((body.get("change") if state == "fixed" else body.get("moved")) or {})
+            text = {**WAITS, "ok": ", ".join(filter(None, ("In sync", moved))), "fixed": ", ".join(filter(None, ("In sync", moved))), "off": off, "inside": f"Built-in Chinese is {off}", "left": body.get("why", ""),
+                    "own": "Came with the video", "failed": f"Not checked: {body.get('why')}"}
+            return {"path": path, "name": self.spot(path), "state": state, "words": text.get(state, "")}
         return checks, told
 
     # --- the library page -----------------------------------------------------------------------
@@ -2432,7 +2505,8 @@ class App:
     def troubles(self, title=None):
         """{title: {path: what isn't right about a video, in words}} with an empty list for a clean one. Tracks that could go are no trouble."""
         sounds, found = self.sounds(), collections.defaultdict(dict)
-        off = {path: f"Out of sync, {shift:.1f} s {way}" for path, shift, way in self.store.read("SELECT path, off, way FROM checks WHERE state = 'off'")}
+        off = {path: f"Out of sync, {shift:.1f} s {way}" if state == "off" else f"Built-in Chinese is {shift:.1f} s {way}" if state == "inside" else WAITS[state] for path, state, shift, way in
+               self.store.read(f"SELECT path, state, off, way FROM checks WHERE state IN ('off', {','.join('?' * len(WAITS))})", *WAITS)}
         for ident, path, stamp, zh, problem in self.store.read("SELECT title, path, stamp, zh, problem FROM videos WHERE ? IS NULL OR title = ? ORDER BY path", title, title):
             found[ident][path] = [f"Can't be read: {problem}"] if not stamp else list(filter(None, (
                 path in sounds and f"{sounds[path][0]} is set as default", "No Chinese subtitle" if zh == "" else problem or zh == "check" and "Not clear which Chinese it is", zh == "file" and off.get(path))))
@@ -2489,12 +2563,8 @@ class App:
             self.plan_trim(ident, gone, at, extra, paths)
         for path in files if shift else ():
             self.send(title.server, "retime", path, **{**change, "about": {**change["about"], "alone": True}})
-        if fix and files:  # one that a check found to be slightly off is only corrected if the user wants that, and this is how
-            slight = {path for path, in self.store.read("SELECT c.path FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path WHERE v.title = ? AND c.state IN ('off', 'slight')", ident)} & set(files)
-            for path in sorted(slight):
-                self.send_fix(title.server, path)
-            if set(files) - slight:
-                self.check_timing(ident, None, set(files) - slight)
+        if fix and files:  # what is off is corrected right after the check
+            self.check_timing(ident, None, set(files))
         if find:
             self.find_again(ident, paths)
 

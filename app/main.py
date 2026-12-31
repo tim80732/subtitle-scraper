@@ -195,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/resume":
             app.resume()
         elif path == "/api/use":
-            return {"videos": app.use(int(given["candidate"]), str(given["path"]) if given.get("path") else None)}
+            return {"videos": app.use(int(given["candidate"]), str(given["path"]) if given.get("path") else None, [float(shift) for shift in given.get("shifts") or []])}
         elif path == "/api/assign":
             app.assign(int(given["drop"]), int(given["title"]))
         elif path == "/api/dismiss":
@@ -258,7 +258,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/timing/stop":
             app.stop_check()
         elif path == "/api/timing/fix":
-            app.fix_timing(HERE, str(given["path"]))
+            app.fix_timing(HERE, str(given["path"]), [float(shift) for shift in given.get("shifts") or []])
+        elif path == "/api/timing/leave":
+            app.leave_timing(HERE, str(given["path"]))
         elif path == "/api/timing/fixall":
             return {"videos": app.fix_all()}
         elif path == "/api/delay":

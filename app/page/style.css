@@ -442,6 +442,15 @@ label.step, .fold[role=button] { cursor: pointer; }
 .byhand { display: flex; align-items: center; gap: 8px; padding: 0 0 14px; color: var(--dim); font-size: 14px; }
 .byhand .grow { flex: 1; }
 .much { min-width: 104px; text-align: center; font-size: 15px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.asks > .byhand { margin-top: 12px; padding: 12px 0 0; border-top: 1px solid var(--line); }
+.parts { margin-top: 13px; border-bottom: 1px solid var(--line); }
+.slab { display: grid; grid-template-columns: minmax(0, 1fr) 150px 250px; gap: 14px; align-items: center; min-height: 54px; border-top: 1px solid var(--line); }
+.slab.top { min-height: 0; border: 0; padding-bottom: 7px; color: var(--dim); font-size: 12.5px; }
+.slab.top > :last-child { text-align: center; }
+.slab .am { color: var(--warn); }
+.slab .gn, .sub.gn { color: var(--ok); }
+.nudge { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.more3 { margin: 0 0 14px; }
 .start { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .start .grow { flex: 1; font-size: 14px; }
 .start > .main { min-width: 100px; }
@@ -544,6 +553,11 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
   .asks > .line > .grow { flex-basis: 100%; }
   .byhand { flex-wrap: wrap; justify-content: space-between; }
   .byhand .grow { flex-basis: 100%; }
+  .slab { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 0; }
+  .slab.top { display: none; }
+  .slab > .nudge { grid-column: 1 / -1; }
+  .asks > .start { flex-wrap: wrap; justify-content: flex-end; }
+  .asks > .start > .grow { flex-basis: 100%; }
   .much { min-width: 92px; }
   .start { flex-wrap: wrap; justify-content: flex-end; }
   .start .grow { flex-basis: 100%; }
