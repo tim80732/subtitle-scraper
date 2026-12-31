@@ -60,7 +60,7 @@ What is clearly off is corrected right away, also with **Check all timing** for 
 - The Chinese file is moved to the voices, and the English one next to it if that is off as well. Another speed and breaks for adverts that differ are corrected too.
 - Less than 0.4 s is in sync. Up to 0.75 s is hard to notice, so a check only says so; tick it once more to correct that as well.
 - Checking the whole library once more only looks at files that changed.
-- **Or move it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
+- **Or adjust it yourself**, if you saw that a Chinese subtitle is early or late: choose how many seconds, and press Start. It moves the whole file by the same amount.
 
 ## Install
 
