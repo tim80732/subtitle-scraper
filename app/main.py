@@ -371,7 +371,7 @@ def main():
     Handler.app, Handler.hook = app, secret("hook.key")
     engine, web = Engine(HERE, MEDIA, CONFIG, app.file, ai), Web(("", PORT), Handler)
     Handler.engine = engine
-    app.tracks, app.stop_trim, app.advert_lines, engine.played = engine.library_tracks, engine.stop, engine.advert_lines, lambda path: app.is_played(HERE, path)
+    app.tracks, app.stop_trim, app.advert_lines, app.came_from, engine.played = engine.library_tracks, engine.stop, engine.advert_lines, engine.came_from, lambda path: app.is_played(HERE, path)
     app.start()
     engine.start()
     threading.Thread(target=ai.start, daemon=True).start()

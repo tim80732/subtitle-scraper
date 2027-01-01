@@ -84,6 +84,8 @@ def timed(raw, kind):
     return [line for line in parse(raw, kind) if line[1] > line[0]]
 
 
+GIVEN = re.compile(r".+\.(?:srt|ass|ssa|sup|zip|rar|7z)(?:, |$)", re.I)  # a download is known by its kind, and what the user handed in by its name
+
 class Engine:
     def __init__(self, name, media, config, fetch, ai):
         """fetch(file id) returns a file that the app wants to have placed. ai: see ai.py."""
@@ -265,6 +267,13 @@ class Engine:
     def downloaded(self, relative):
         """Whether the Chinese file next to a video was put there by the app, and not saved from the video."""
         return any(not source.startswith(CHANGES) for source, in self.store.read("SELECT source FROM placed WHERE path = ? AND state != 'undone'", relative))
+
+    def came_from(self, relative):
+        """Where the Chinese file that the app put next to a video is from: r3sub or upload. Empty if it wasn't the app."""
+        for source, in self.store.read("SELECT source FROM placed WHERE path = ? AND state = 'done' ORDER BY id DESC", relative):
+            if not source.startswith(CHANGES):  # only what was done to it later
+                return "upload" if GIVEN.match(source) else "r3sub"
+        return ""
 
     def sounds(self, relative, full, stamp):
         """All tracks of an .mkv, as trim.py tells them, read once for every version. Empty for other files."""

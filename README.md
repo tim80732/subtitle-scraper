@@ -127,10 +127,10 @@ What is ticked is kept. Subtitles in files next to the video are listed as Exter
 
 ### Find subtitle, or Subtitle found
 
-It says which languages there are. Below it stands what you can do, one at a time:
+It says which languages there are, and whether the Chinese was extracted from the video, is from r3sub or was uploaded by you. Below it stands what you can do, one at a time:
 
 - **Clean up**, if there are adverts or the name of whoever made the subtitle inside. It shows the lines, each with a tick, and takes them out. It only knows fixed patterns, such as websites and "translated by", and doesn't guess. The name of the translator after the last line stays.
-- **Search again**. If there is Chinese already, that stays until you choose another one.
+- **Search again**. If there is Chinese already, that stays until you choose another one, and the search goes on with subtitles that you didn't have yet.
 - **Upload to replace**. Drop a file, or several for a season, and press Start. If a file fits it takes the place of the old one right away, if it doesn't the old one stays, and if it isn't clear you have a look at it.
 
 ### Fix timing automatically
@@ -140,6 +140,7 @@ On Blu-rays, a line appears 0 to 0.25 s before somebody says it. A subtitle in t
 - **How:** the app listens to ten pieces of two minutes and only looks at lines that come after a silence, because nothing else tells when a line should start. Averaged over many lines, the voices begin at one clear moment, while music and noise cancel out. That is exact to about 0.05 s and mostly takes less than a minute, for a large 4K film a few. Whether an episode has other ad breaks shows the subtitle inside the video, without any listening. That one isn't used for the exact timing, because it is often half a second early itself.
 - **What isn't off by the same everywhere** waits for you in To do, under Needs review. If the pieces don't agree, or an episode has nothing inside to compare with, the app listens to all of it first.
   - **Different ad breaks:** every part with how far off it is. Change the amounts if you like, and press Adjust.
+  - **Timing drift:** the same for a film, which has no ad breaks. Its subtitle is from another edition and slowly runs ahead or behind. Find another looks for one that fits, and if there is none, you can adjust it.
   - **Another speed:** a drift that isn't one of the usual frame rates. Those (25, 24 and 23.976 fps) are corrected by themselves.
   - **Timing unclear:** too few lines, or voices that can't be told apart from the rest. Nothing is changed, and you can move it yourself. A new download is only moved then if it is more than 0.6 s away from the subtitle inside the video.
 - **Chinese that came with the video** is never moved by itself, and Check all timing leaves it out. If you tick it for a title, the app measures it and lets you decide.

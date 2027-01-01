@@ -6,6 +6,9 @@ What changed in each release. The Docker image is `ghcr.io/tim80732/zhanter`; re
 ## 1.4.1, not released yet
 
 - After you adjusted the timing of a subtitle, the app no longer starts a check of its own for it, which could have moved it once more.
+- **Subtitle found** says where the Chinese is from: extracted from the video, from r3sub, or uploaded by you.
+- **Search again and Find another** go on with other subtitles than those you had or turned down. Before, the same one could come back.
+- **Films**: a subtitle that slowly drifts away is from another edition, so the app takes another one if there is any. One that is there already is called Timing drift, and Find another is the first choice. Before, it said Different ad breaks.
 - If the next step of a search has to wait for a video that is being trimmed, Progress says so.
 
 ## 1.4.0 — 2027-01-01

@@ -25,6 +25,7 @@ EXACT = 0.06       # how far the result may vary when other lines are picked
 CLEAR = 0.5        # how clearly the voices of each piece have to begin at the same moment as in the others. Right ones reach 0.6 to 3, others mostly 0.3
 GROUP = 12         # lines that are compared together with the subtitle inside the video
 DRIFT = 1.0        # seconds from start to end that count as another speed. Real ones are 7 s or more in a film; less is only how two translators work
+SLOW = 0.3         # seconds by which a subtitle for a film may run ahead or behind until the end before another one is looked for
 SAME = 0.25        # parts whose difference is smaller than this are one
 
 
@@ -125,6 +126,21 @@ def confirmed(inside, lines, change):
     theirs, starts, shifts, moved = after_pause(inside["lines"]), after_pause(lines), numpy.arange(-3, 3.01, 0.05), Change(change)
     parted = begin_together(theirs, numpy.array([moved(at) for at in starts]), shifts).max()
     return parted >= max(begin_together(theirs, starts + shift, shifts).max() for shift in (change["shift"], *(shift for _, shift in change["jumps"]))) + 1
+
+
+def drifts(inside, lines):
+    """By how many seconds a subtitle slowly leaves the one inside the video until the end, as one from another edition of a disc does. 0 if that is too little to matter, or can't be told."""
+    theirs, ours, shifts = after_pause(inside["lines"]), after_pause(lines), numpy.arange(-3, 3.01, 0.05)
+    if len(theirs) < 2 or len(ours) < 6 * GROUP:
+        return 0.0
+    off = []
+    for some in numpy.array_split(ours, 6):
+        near = begin_together(theirs, some, shifts)
+        if near.max() < 0.2 * len(some):
+            return 0.0
+        off.append(float(shifts[near.argmax()]))
+    far = (off[4] + off[5] - off[0] - off[1]) / 2
+    return round(far, 1) if abs(far) >= SLOW else 0.0
 
 
 def same_breaks(inside, lines):

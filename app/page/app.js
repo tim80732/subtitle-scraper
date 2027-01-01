@@ -1097,18 +1097,20 @@ function drawTiming(one) {
   const nudge = (n, number) => button(`${number > 0 ? '+' : '\u2212'}${Math.abs(number)}`, () => { moves[key] = shifts.map((shift, m) => (m === n ? Math.round((shift + number) * 100) / 100 : shift)); refresh(true); }, { key: `nudge${key}${n}${number}`, 'aria-label': `${Math.abs(number)} s ${number > 0 ? 'later' : 'earlier'}` });
   const much = n => el('span', { className: 'much', role: 'status' }, delayWords(shifts[n]));
   const at = when => (Math.abs(when) < 0.3 ? 'In sync' : `${Math.abs(when).toFixed(1)} s ${sideOf(when)}`);
-  const about = { breaks: 'The subtitle was made for another cut, so each part is off by its own amount', speed: ends.length ? `${at(ends[0])} at the start, ${at(ends[1]).toLowerCase()} at the end` : 'It drifts away from the voices',
+  const drift = one.film && kind === 'breaks' && !candidate, fixable = !drift || one.alone;  // for a film another subtitle is better than moving this one in parts
+  const about = { breaks: drift ? `${ends.length ? `${at(ends[0])} at the start, ${at(ends[1]).toLowerCase()} at the end. ` : ''}${one.alone ? 'r3sub has nothing better, so you can adjust it' : 'Probably made for another edition of the film'}` : 'The subtitle was made for another cut, so each part is off by its own amount', speed: ends.length ? `${at(ends[0])} at the start, ${at(ends[1]).toLowerCase()} at the end` : 'It drifts away from the voices',
     unsure: `The voices can't be told apart from music and noise. ${one.moved ? `It was ${one.moved} to go with the subtitle inside the video` : 'Nothing was changed'}`, inside: 'The app never moves what came with the video by itself' }[kind];
-  const middle = kind === 'breaks' ? el('div', { className: 'parts' }, el('div', { className: 'slab top' }, el('span', {}, 'Part'), el('span', {}, 'Now'), el('span', {}, 'Move by')),
+  const middle = kind === 'breaks' ? fixable && el('div', { className: 'parts' }, el('div', { className: 'slab top' }, el('span', {}, 'Part'), el('span', {}, 'Now'), el('span', {}, 'Move by')),
     parts.map((part, n) => el('div', { className: 'slab' }, el('span', {}, n ? `${minutes(part.from)} to ${n + 1 < parts.length ? minutes(part.to) : 'the end'}` : `Start to ${minutes(part.to)}`), el('span', { className: part.shift ? 'am' : 'gn' }, part.shift ? at(part.shift) : 'In sync'), el('div', { className: 'nudge' }, nudge(n, -0.1), much(n), nudge(n, 0.1)))))
     : kind === 'unsure' && el('div', { className: 'byhand' }, el('div', { className: 'grow' }, 'Adjust it yourself'), nudge(0, -1), nudge(0, -0.1), much(0), nudge(0, 0.1), nudge(0, 1));
   const act = (name, words, send, more = {}) => button(name, does(async () => { await send(); delete moves[key]; return words; }), { key: name + key, ...more });
   const done = { done: kind === 'speed' ? 'Fixed' : 'Moved', text: 'The subtitle has its new times', about: one.name }, main = { className: 'main' };
-  return el('div', { className: 'card asks' }, el('div', {}, timingName(one), sub(one.name, about), sub(one.from), one.unsure && el('div', { className: 'sub am' }, one.unsure)), middle, el('div', { className: 'start' }, el('div', { className: 'grow sub' }, candidate ? 'Nothing else was found that fits as it is' : kind === 'unsure' ? '' : 'You can undo it in History'),
-    candidate ? el('a', { className: 'button', href: titleLink(one.title), key: 'see' + key }, 'Preview') : kind !== 'inside' && act('Find another', SEARCHING, () => call('api/begin', { title: one.title, paths: [path], find: true })),
+  const another = more => act('Find another', SEARCHING, () => call('api/begin', { title: one.title, paths: [path], find: true }), more);
+  return el('div', { className: 'card asks' }, el('div', {}, timingName(one), sub(one.name, about), sub(one.from), one.unsure && el('div', { className: 'sub am' }, one.unsure)), middle, el('div', { className: 'start' }, el('div', { className: 'grow sub' }, candidate ? 'Nothing else was found that fits as it is' : kind === 'unsure' || !fixable ? '' : 'You can undo it in History'),
+    candidate ? el('a', { className: 'button', href: titleLink(one.title), key: 'see' + key }, 'Preview') : kind !== 'inside' && fixable && another(),
     !candidate && act('Leave as is', { done: 'Left as it is', text: "The app won't ask about it again", about: one.name }, () => call('api/timing/leave', { path })),
     candidate ? act(kind === 'breaks' ? 'Adjust and add' : 'Fix and add', 'Saving it next to the video', () => call('api/use', { candidate, path, shifts: kind === 'breaks' ? shifts : [] }), main)
-      : kind === 'unsure' ? act('Adjust', done, () => call('api/delay', { path, shift: shifts[0] }), { ...main, disabled: Math.abs(sum) < 0.05 })
+      : !fixable ? another(main) : kind === 'unsure' ? act('Adjust', done, () => call('api/delay', { path, shift: shifts[0] }), { ...main, disabled: Math.abs(sum) < 0.05 })
         : act(kind === 'breaks' ? 'Adjust' : kind === 'speed' ? 'Fix speed' : `Move ${delayWords(shifts[0])}`, done, () => call('api/timing/fix', { path, shifts: kind === 'breaks' ? shifts : [] }), main)));
 }
 
@@ -1178,6 +1180,12 @@ function drawWrongs(data, id, some = []) {
 }
 
 // --- the three steps
+// Where the Chinese is from: the same for all, or how many of each
+const ORIGINS = { extracted: 'extracted', r3sub: 'from r3sub', upload: 'manual upload', there: 'already there' };
+function originOf(part) {
+  const counted = Object.keys(ORIGINS).map(key => [key, part.filter(one => one.origin === key).length]).filter(([, count]) => count);
+  return !counted.length ? '' : ` (${counted.length === 1 ? ORIGINS[counted[0][0]] : counted.map(([key, count]) => `${count} ${ORIGINS[key]}${key === 'upload' && count > 1 ? 's' : ''}`).join(', ')})`;
+}
 const ONLY = { sound: 'trim', extra: 'trim', new: 'find' }, SEARCHING = 'Searching. You can follow it under Progress';  // the one step that a tab is for
 const delayWords = shift => (Math.abs(shift) < 0.05 ? '0.0 s' : `${Math.abs(shift).toFixed(1)} s ${shift > 0 ? 'later' : 'earlier'}`);
 
@@ -1195,7 +1203,7 @@ function drawSteps(title, tab, data, lacking, some, dropped, outcome) {
   const trimRow = el('div', { className: 'step fold' + (open && title.tracks ? ' un' : ''), ...(title.tracks && !only ? { role: 'button', tabIndex: 0, 'aria-expanded': String(open), key: unfold, onclick: () => { if (!opened.delete(unfold)) opened.add(unfold); refresh(true); }, onkeydown: event => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); event.currentTarget.click(); } } } : {}) },
     el('div', { className: 'grow' }, 'Trim tracks', el('div', { className: `sub ${first ? 'am' : title.tracks && !title.tracks.count ? 'gn' : ''}` }, trimWords)), plan ? tracks.state : tracks.count > 0 && el('span', { className: 'dim' }, tracks.short), title.tracks && !only && chevron());
   // 2. subtitle
-  const missing = part.filter(one => !one.chinese).length, all = !missing, findWords = busy ? 'Searching' : all ? `Traditional Chinese${part.every(one => one.english) ? ', English' : ''}` : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
+  const missing = part.filter(one => !one.chinese).length, all = !missing, findWords = busy ? 'Searching' : all ? `Traditional Chinese${originOf(part)}${part.every(one => one.english) ? ', English' : ''}` : title.film || missing === part.length ? 'No Chinese subtitle' : `No Chinese subtitle in ${amount(missing, 'episode')}`;
   const sets = only ? [] : advertSets(part), stays = spared[id] = spared[id] || new Set(), nameOf = (set, n) => `${n} ${set.key}`, every = sets.flatMap(set => set.lines.map((_, n) => nameOf(set, n)));
   const cleaning = sets.length > 0 && !lot && !wish.find && (wish.clean === undefined ? review : wish.clean), picked = every.filter(name => !stays.has(name)).length;
   const toggle = (set, n, on) => {

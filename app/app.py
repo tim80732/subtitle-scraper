@@ -236,12 +236,21 @@ STAGED = re.compile(r"up-[0-9a-f]{12}")  # the folder of a file that the user ha
 WORKS = {"clean": ("Clean up", "Taking out adverts and names"), "retime": ("Timing", "Moving the subtitle"), "remove": ("Undo", "Putting the old subtitle back"), "first": ("Sound", "Setting the default sound")}
 
 
+DRIFT = "Timing drift"
+
+
+def waits(state, path):
+    """What the user has to decide about, in words. A film has no breaks for adverts: parts that are off by their own amount mean that its subtitle is from another edition."""
+    return DRIFT if state == "breaks" and title_of(path)[1] < 0 else WAITS[state]
+
+
 class App:
     def __init__(self, name, config, jellyfin, site, ai, sonarr, hd, radarr=None, plex=None):
         """name: this server, as shown on the page."""
         self.name, self.ai = name, ai
         self.radarr, self.tracks, self.stop_trim, self.watched = radarr, lambda folder="": {}, lambda path, kind="trim": None, (0, False)
         self.advert_lines = lambda path: []
+        self.came_from = lambda path: ""
         self.plex, self.plex_state, self.plex_matched, self.plex_later, self.playing, self.blocked = plex, "checking", (None, ""), 0, [], set()
         self.plex_name, self.signing, self.helper, self.heard, self.extras = "", None, None, (0, {}), set()
         self.config, self.jellyfin, self.site, self.sonarr, self.hd = config, jellyfin, site, sonarr, hd
@@ -700,8 +709,18 @@ class App:
 
     def redo(self, title, paths=()):
         """The user wants another subtitle than the one that is there, for these videos or all. Nothing is replaced until they choose one."""
-        self.store.write("UPDATE titles SET redo = 1, seen = '{}', picked = ? WHERE id = ?", json.dumps(sorted(paths)), title)
+        self.store.write("UPDATE titles SET redo = 1, picked = ? WHERE id = ?", json.dumps(sorted(paths)), title)
+        self.store.set("alone", [one for one in self.store.setting("alone", []) if one != title])
         self.search([title])
+
+    def had(self, title, folder, stamps):
+        """Remember that the user had this download for these videos, or turned it down, so that the next search goes on with another one."""
+        if folder.startswith("r3-"):
+            with self.store.together():
+                had = self.store.setting("had", {})
+                mine = had.setdefault(str(title), {})
+                mine[folder[3:]] = sorted({*mine.get(folder[3:], []), *stamps})
+                self.store.set("had", had)
 
     def find_again(self, ident, paths=()):
         """Look for a subtitle for any title, or for some of its episodes. If there is Chinese already, that stays until the user chooses another one."""
@@ -846,6 +865,11 @@ class App:
                     self.add_task(title, "review", kind)
                 elif "own" in (kind, ref) and self.options()["r3sub"] and any(v.zh == "file" for v in self.wanted(title)) and self.title(title).state != "saving":
                     self.add_task(title, "online")  # another timing didn't help, so look for another file
+            if kind == "online" and found.redo and not later and any(card["title"] == title for card in self.waiting_timings()) and not any(
+                    self.usable(result) or result.get("mostly") for row in self.choices(title) for result in row[4].values()):
+                with self.store.together():  # its card says so, and lets the user adjust the one that is there
+                    self.store.set("alone", sorted({*self.store.setting("alone", []), title}))
+                    self.store.write("UPDATE titles SET redo = 0, picked = '[]' WHERE id = ?", title)
             self.settle(title, note)
             self.finish(title)
 
@@ -943,7 +967,7 @@ class App:
             if result.get("mostly"):
                 yield path, share, f"It mostly fits: {result['good']} of {result['points']} checks match" + (f". The LLM {'agrees' if review['ok'] else 'isn\'t sure'}: {review['why']}" if review else "")
             elif self.edged(result):
-                yield path, share, WAITS["breaks" if result.get("jumps") else "speed"] + (f". The LLM isn't sure: {review['why']}" if review and not review["ok"] else "")
+                yield path, share, waits("breaks" if result.get("jumps") else "speed", path) + (f". The LLM isn't sure: {review['why']}" if review and not review["ok"] else "")
             elif review:
                 yield path, share, f"The LLM isn't sure: {review['why']}"
             elif result["verdict"] == "unsure":
@@ -1160,7 +1184,15 @@ class App:
         found, seen, stamps = self.find(title), json.loads(title.seen), {v.stamp for v in wanted}
         suitable = [r for r in found if (not r["languages"] or "繁" in r["languages"]) and "香港" not in r["source"]
                     and (not r["kinds"] or set(r["kinds"]) & {"SRT", "ASS", "SSA", "SUP"})]
-        fresh = sorted((r for r in suitable if stamps - set(seen.get(r["id"], []))), key=lambda r: self.order(r, wanted[0].path))
+        if title.redo:  # another one than the user had: first what nobody looked at yet, then what was compared but not used
+            had = self.store.setting("had", {})
+            fresh = sorted((r for r in suitable if stamps - set(had.get(str(title.id), {}).get(r["id"], []))), key=lambda r: (not stamps - set(seen.get(r["id"], [])), self.order(r, wanted[0].path)))
+            if suitable and not fresh:
+                self.store.set("had", {ident: some for ident, some in had.items() if ident != str(title.id)})
+                self.mark(title.id, "search", "Nothing else")
+                return "You had everything that r3sub has. The next search starts over"
+        else:
+            fresh = sorted((r for r in suitable if stamps - set(seen.get(r["id"], []))), key=lambda r: self.order(r, wanted[0].path))
         self.mark(title.id, "search", f"{len(suitable)} found" if fresh else "Nothing new" if suitable else "Nothing found")
         season = title.season if title.season >= 0 else None
         episodes = [episode_of(v.path.rsplit("/", 1)[-1]) if season is not None else None for v in wanted]
@@ -1198,7 +1230,7 @@ class App:
                 self.mark(title.id, "download", self.offered(result)["about"])
                 each = self.judge_each(title, wanted, folder, files, about["sure"])
                 compared += bool(each)
-                fitting += any(sum(r["verdict"] == "fits" and not r["missing"] for r in results.values()) == len(wanted) for results in each)
+                fitting += any(sum(r["verdict"] == "fits" and not r["missing"] and not r.get("drift") for r in results.values()) == len(wanted) for results in each)
                 self.candidate(title, "r3sub", folder, about, each)
             if not failed:  # otherwise the next search tries it again
                 seen[result["id"]] = sorted(stamps | set(seen.get(result["id"], [])))
@@ -1401,6 +1433,10 @@ class App:
             told = lead.whole(reference, parse(load(place, best), best["kind"]))
             if told["state"] != "unsure":
                 best.update(told["change"], parted=told.get("ends") or [])
+        if best and title.season < 0 and best["verdict"] == "fits" and not self.edged(best) and reference["kind"] == "lines":
+            far = lead.drifts(reference, parse(load(place, best), best["kind"]))
+            if far:  # from another edition of the disc, so a better one goes first
+                best.update(drift=far, remarks=[*best["remarks"], f"the timing drifts by {abs(far):.1f} s until the end"])
         return best
 
     def judge_each(self, title, wanted, folder, files, sure):
@@ -1713,7 +1749,7 @@ class App:
             # made for the same disc as the video: always first, unless its timing shows that it is for another version
             same = disc and any(self.usable(r) and DISC.search(path) for path, r in row[4].items())
             gaps = sum(bool(r["missing"]) for r in results)
-            return (not same, -sum(r["verdict"] == "fits" for r in results), min(ORDER[r["verdict"]] for r in results), 0 if same else gaps,
+            return (any(r.get("drift") for r in results), not same, -sum(r["verdict"] == "fits" for r in results), min(ORDER[r["verdict"]] for r in results), 0 if same else gaps,
                     sum(bool(r["remarks"]) for r in results), results[0]["kind"] != prefer, gaps, row[0])
         return sorted(rows, key=rank)
 
@@ -1845,6 +1881,7 @@ class App:
                 more = ("" if self.usable(result) else ", used anyway") + (
                     ", checked by the LLM" if (result.get("review") or {}).get("ok") else "") + (", some mainland wording" if (result.get("review") or {}).get("mainland") or any("mainland" in remark for remark in result["remarks"]) else "")
                 self.note(ident, path, used=True)
+                self.had(title.id, folder, [wanted[path].stamp])
                 command = self.send(title.server, "add", path, file=digest, sha256=digest, type="sup" if result["kind"] == "sup" else "srt",
                                     replace=wanted[path].zh == "file", change=change, exact=exact, about={"from": about["heading"], "more": more})
                 self.adding[command] = title.id
@@ -1865,6 +1902,10 @@ class App:
     def skip(self, title):
         """Leave a title as it is: no more searching, and no more questions about the files it has."""
         with self.store.together():
+            if self.title(title) and self.title(title).redo:  # the user keeps the one that is there, so these were turned down
+                stamps = {v.path: v.stamp for v in self.wanted(title)}
+                for _, _, folder, _, results in self.choices(title):
+                    self.had(title, folder, [stamps[path] for path, result in results.items() if self.usable(result)])
             self.store.write("DELETE FROM tasks WHERE title = ?", title)
             self.store.write("DELETE FROM runs WHERE title = ? AND state != 'done'", title)
             self.store.write("INSERT OR REPLACE INTO accepted SELECT server, path, problem FROM videos WHERE title = ? AND problem != '' AND stamp != ''", title)
@@ -2565,7 +2606,7 @@ class App:
 
     def parted(self, title, doubts):
         """The same for downloads that aren't used yet, because their breaks or speed differ: the best one for each video."""
-        found, edge = {}, (WAITS["breaks"], WAITS["speed"])
+        found, edge = {}, (WAITS["breaks"], WAITS["speed"], DRIFT)
         if any(why.startswith(edge) for why in doubts.values()):
             for ident, _, _, about, results in self.choices(title):
                 for path, result in results.items():
@@ -2576,11 +2617,10 @@ class App:
                                        "unsure": f"The LLM isn't sure: {review['why']}" if review and not review["ok"] else ""}
         return list(found.values())
 
-    @staticmethod
-    def timing_card(title, path, state, found):
+    def timing_card(self, title, path, state, found):
         change = found.get("change") or {"speed": 1, "shift": 0, "jumps": []}
         edges = [at + shift for at, shift in change["jumps"]]  # as the video counts
-        return {"title": title, "path": path, "name": short(path).rsplit(" ", 1)[-1] if title_of(path)[1] >= 0 else "", "kind": state, "heading": WAITS[state], "candidate": 0, "ends": found.get("ends") or [],
+        return {"title": title, "path": path, "name": short(path).rsplit(" ", 1)[-1] if title_of(path)[1] >= 0 else "", "kind": state, "heading": waits(state, path), "film": title_of(path)[1] < 0, "alone": title in self.store.setting("alone", []), "candidate": 0, "ends": found.get("ends") or [],
                 "moved": lead.words(found.get("moved") or {}),
                 "parts": [{"from": begin, "to": end, "shift": shift} for begin, end, shift in zip([0, *edges], [*edges, 0], [change["shift"], *(shift for _, shift in change["jumps"])])]}
 
@@ -2658,7 +2698,7 @@ class App:
             found = checks.get(path, {})
             body, state = found.get("body", {}), waiting.get(path) or found.get("state") or ("own" if path in own else "")
             off, moved = f"{found.get('off', 0):.1f} s {found.get('way')}", lead.words((body.get("change") if state == "fixed" else body.get("moved")) or {})
-            text = {**WAITS, "ok": ", ".join(filter(None, ("In sync", moved))), "fixed": ", ".join(filter(None, ("In sync", moved))), "off": off, "inside": f"Built-in Chinese is {off}", "left": body.get("why", ""),
+            text = {**{one: waits(one, path) for one in WAITS}, "ok": ", ".join(filter(None, ("In sync", moved))), "fixed": ", ".join(filter(None, ("In sync", moved))), "off": off, "inside": f"Built-in Chinese is {off}", "left": body.get("why", ""),
                     "own": "Came with the video", "failed": f"Not checked: {body.get('why')}"}
             return {"path": path, "name": self.spot(path), "state": state, "words": text.get(state, "")}
         return checks, told
@@ -2681,7 +2721,7 @@ class App:
     def troubles(self, title=None):
         """{title: {path: what isn't right about a video, in words}} with an empty list for a clean one. Tracks that could go are no trouble."""
         sounds, found, adverts = self.sounds(), collections.defaultdict(dict), self.adverts(title)
-        off = {path: f"Out of sync, {shift:.1f} s {way}" if state == "off" else f"Built-in Chinese is {shift:.1f} s {way}" if state == "inside" else WAITS[state] for path, state, shift, way in
+        off = {path: f"Out of sync, {shift:.1f} s {way}" if state == "off" else f"Built-in Chinese is {shift:.1f} s {way}" if state == "inside" else waits(state, path) for path, state, shift, way in
                self.store.read(f"SELECT c.path, c.state, c.off, c.way FROM checks c JOIN videos v ON v.server = c.server AND v.path = c.path JOIN titles t ON t.id = v.title WHERE t.state != 'skipped' AND c.state IN ('off', {','.join('?' * len(WAITS))})", *WAITS)}
         for ident, path, stamp, zh, problem in self.store.read("SELECT title, path, stamp, zh, problem FROM videos WHERE ? IS NULL OR title = ? ORDER BY path", title, title):
             found[ident][path] = [f"Can't be read: {problem}"] if not stamp else list(filter(None, (
@@ -2709,13 +2749,13 @@ class App:
         if not title:
             raise Unusable("that title isn't there any more")
         (_, told), adverts = self.checked(ident), self.adverts(ident)
-        rows = {path: (zh, stamp, en) for path, zh, stamp, en in self.store.read("SELECT path, zh, stamp, en FROM videos WHERE title = ?", ident)}
+        rows = {path: (zh, stamp, en, own) for path, zh, stamp, en, own in self.store.read("SELECT path, zh, stamp, en, own FROM videos WHERE title = ?", ident)}
         some = {path for path in paths if path in rows}
         tracks = next(iter(self.trimming({ident}, only=ident, paths=some)["found"]), None)
         return {"id": ident, "name": self.heading(title), "version": self.version_of(ident), "film": title.season < 0, "search": self.by_hand(title), "chinese": self.in_chinese(title), "imdb": title.imdb,
                 "skipped": title.state == "skipped", "redo": bool(title.redo),
                 "busy": bool(self.working and self.working["id"] == ident) or bool(self.store.one("SELECT 1 FROM tasks WHERE title = ? AND after <= ?", ident, time.time() + SETTLE)),
-                "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"), "english": rows[path][2] != "", "adverts": adverts.get(path, 0), "advert_lines": self.advert_lines(path) if path in adverts else [],
+                "episodes": [{"path": path, "short": short(path).rsplit(" ", 1)[-1] if title.season >= 0 else "", "why": why, "file": rows[path][0] == "file", "inside": rows[path][0] == "inside", "chinese": rows[path][0] in ("file", "inside"), "origin": "extracted" if rows[path][0] == "inside" or rows[path][3] else self.came_from(path) or "there" if rows[path][0] == "file" else "", "english": rows[path][2] != "", "adverts": adverts.get(path, 0), "advert_lines": self.advert_lines(path) if path in adverts else [],
                               "timing": told(path)} for path, why in self.troubles(ident)[ident].items()],
                 "tracks": tracks, "trim_at": self.options()["trim_at"], "origins": bool(self.origins())}
 
