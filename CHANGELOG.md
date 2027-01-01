@@ -3,7 +3,7 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/zhanter`; release pages are on the
 [Releases page](https://github.com/tim80732/zhanter/releases).
 
-## 1.4.1, not released yet
+## 1.4.1 — 2027-01-01
 
 - After you adjusted the timing of a subtitle, the app no longer starts a check of its own for it, which could have moved it once more.
 - **Subtitle found** says where the Chinese is from: extracted from the video, from r3sub, or uploaded by you.
