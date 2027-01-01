@@ -456,7 +456,7 @@ class App:
         about = message.get("about") or {}
         if message.get("re") in self.awaited:
             self.answers[message["re"]] = message
-        if kind == "add" and ok:  # the user saw what is wrong with it before choosing it
+        if kind in ("add", "retime", "remove") and ok:  # it was chosen, measured or adjusted, so a mere comparison with the subtitle inside doesn't count any more
             self.store.write("INSERT OR REPLACE INTO accepted VALUES(?, ?, ?)", server, path, row["problem"])
         if message.get("was"):  # only a label changed, so everything that is known about this video stays true
             self.restamp(server, path, message["was"], row["stamp"])
@@ -1014,6 +1014,9 @@ class App:
         reading = [(name, job["path"]) for name, info in self.servers.items() for job in info["state"]["now"] if job.get("kind") == "reference"]
         if working and not going[working["id"]]["path"]:
             going[working["id"]]["path"] = next((path for name, path in reading if self.title_id(name, path) == working["id"]), "")
+        busy = [job.get("kind") for info in self.servers.values() for job in info["state"]["now"]]
+        if working and not reading and working["what"].startswith("comparing the timing") and any(kind in ("trim", "trimnew") for kind in busy):
+            going[working["id"]]["waits"] = "waits until the trimming is done"  # both read whole videos, so one comes after the other
         for title, kind, after in tasks:
             if kind == "review" and title not in going:
                 going[title] = {"what": "", "kind": kind, **({"until": after, "why": "The LLM doesn't answer"} if after > now else {})}
@@ -1540,7 +1543,10 @@ class App:
         os.makedirs(os.path.join(self.downloads, folder))
         for path, reference in self.references(title, wanted).items():
             current = reference.get("current")
-            if current:
+            if current and self.store.one("SELECT 1 FROM checks WHERE server = ? AND path = ? AND state IN ('ok', 'fixed', 'left') AND file = ?", title.server, path, hashlib.sha256(base64.b64decode(current["data"])).hexdigest()):
+                self.store.write("INSERT OR REPLACE INTO accepted SELECT server, path, problem FROM videos WHERE server = ? AND path = ?", title.server, path)
+                self.store.write("UPDATE videos SET problem = '' WHERE server = ? AND path = ?", title.server, path)  # its timing is known from the voices, or the user wants it like this
+            elif current:
                 kind = current["name"].rsplit(".", 1)[1].lower()
                 item = {"name": current["name"], "kind": kind, "file": f"{len(results)}.{kind}", "remarks": []}
                 with open(os.path.join(self.downloads, folder, item["file"]), "wb") as f:

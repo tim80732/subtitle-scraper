@@ -382,7 +382,7 @@ function stages(run) {  // a new video may have been trimmed before anything els
   if (first && innerWidth <= 620) names[5] = 'Done';
   if (run.state === 'done') return steps(names, names.length);
   if (run.state !== 'open') return steps(names, at, 'stuck');
-  return steps(names, (run.steps[run.stage] || {}).at ? at + 1 : at, run.until || run.paused ? 'stuck' : 'doing');
+  return steps(names, (run.steps[run.stage] || {}).at ? at + 1 : at, run.until || run.paused || run.waits ? 'stuck' : 'doing');
 }
 
 const MARKS = { ok: ['✓', 'done'], look: ['!', 'needs you'], now: ['', 'now'], '': ['', 'not yet'] };
@@ -426,7 +426,7 @@ function doing(data) {
   };
   const running = run => {
     const at = run.episodes.findIndex(episode => episode.name === run.episode);
-    return { key: 'run' + run.title, dot: run.until ? 'warn' : '', name: nameOf(run), version: run.version, bar: stages(run), side: run.until ? tag('Waits', 'warn') : at >= 0 && run.episodes.length > 1 && `${at + 1} of ${run.episodes.length}`,
+    return { key: 'run' + run.title, dot: run.until ? 'warn' : '', name: nameOf(run), version: run.version, bar: stages(run), side: run.until ? tag('Waits', 'warn') : run.waits ? run.waits : at >= 0 && run.episodes.length > 1 && `${at + 1} of ${run.episodes.length}`,
       facts: [run.until && ['Why', [run.why, sub(`Tries again at ${when(run.until, true)}`)]], ...about(run), saving && ['Also now', `${saving}: ${save.kind === 'trimnew' ? 'trimming' : 'reading the video'}`], queue],
       acts: run.until ? (run.kind === 'review' ? goTo('Decide myself', run.title) : tryNow()) : [['online', 'subhd'].includes(run.kind) && hold(!progress.held), run.kind !== 'add' && skip(run.title)] };
   };

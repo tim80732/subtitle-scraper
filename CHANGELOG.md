@@ -3,6 +3,11 @@
 What changed in each release. The Docker image is `ghcr.io/tim80732/zhanter`; release pages are on the
 [Releases page](https://github.com/tim80732/zhanter/releases).
 
+## 1.4.1, not released yet
+
+- After you adjusted the timing of a subtitle, the app no longer starts a check of its own for it, which could have moved it once more.
+- If the next step of a search has to wait for a video that is being trimmed, Progress says so.
+
 ## 1.4.0 — 2027-01-01
 
 - **A new name: ZHanter**, from zh-Hant, the code for Traditional Chinese, and hunter. Before, it was called Subtitle Scraper.
