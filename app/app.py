@@ -1436,7 +1436,7 @@ class App:
         if best and title.season < 0 and best["verdict"] == "fits" and not self.edged(best) and reference["kind"] == "lines":
             far = lead.drifts(reference, parse(load(place, best), best["kind"]))
             if far:  # from another edition of the disc, so a better one goes first
-                best.update(drift=far, remarks=[*best["remarks"], f"the timing drifts by {abs(far):.1f} s until the end"])
+                best["drift"] = far
         return best
 
     def judge_each(self, title, wanted, folder, files, sure):
@@ -1749,7 +1749,8 @@ class App:
             # made for the same disc as the video: always first, unless its timing shows that it is for another version
             same = disc and any(self.usable(r) and DISC.search(path) for path, r in row[4].items())
             gaps = sum(bool(r["missing"]) for r in results)
-            return (any(r.get("drift") for r in results), not same, -sum(r["verdict"] == "fits" for r in results), min(ORDER[r["verdict"]] for r in results), 0 if same else gaps,
+            # one that drifts comes after those that fit better, but before what doesn't fit
+            return (1 if any(r.get("drift") for r in results) else 0 if any(map(self.usable, results)) else 2, not same, -sum(r["verdict"] == "fits" for r in results), min(ORDER[r["verdict"]] for r in results), 0 if same else gaps,
                     sum(bool(r["remarks"]) for r in results), results[0]["kind"] != prefer, gaps, row[0])
         return sorted(rows, key=rank)
 
@@ -2261,6 +2262,8 @@ class App:
             words.append(f"speed adjusted {max(0.01, abs(speed - 1) * 100):.{1 if abs(speed - 1) > 0.0005 else 2}f}%")
         if result.get("jumps"):
             words.append(f"{amount(len(result['jumps']), 'break')} adjusted")
+        if result.get("drift"):
+            words.append(f"drifts by {abs(result['drift']):.1f} s until the end")
         return ", ".join(words) or "timing not changed"
 
     def evidence(self, result):

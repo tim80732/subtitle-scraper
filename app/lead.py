@@ -25,7 +25,7 @@ EXACT = 0.06       # how far the result may vary when other lines are picked
 CLEAR = 0.5        # how clearly the voices of each piece have to begin at the same moment as in the others. Right ones reach 0.6 to 3, others mostly 0.3
 GROUP = 12         # lines that are compared together with the subtitle inside the video
 DRIFT = 1.0        # seconds from start to end that count as another speed. Real ones are 7 s or more in a film; less is only how two translators work
-SLOW = 0.3         # seconds by which a subtitle for a film may run ahead or behind until the end before another one is looked for
+SLOW = 0.375       # seconds by which a subtitle for a film may run ahead or behind until the end before another one is preferred. Good ones stay below 0.32
 SAME = 0.25        # parts whose difference is smaller than this are one
 
 
